@@ -1,0 +1,188 @@
+/// An 8-bit per channel RGBA color.
+///
+/// ```kraken
+/// import "image"
+///
+/// let coral = try image.Color.hex("#FF5B3A")
+/// let half = coral.with_alpha(128u8)
+/// assert(half.r == 255u8 && half.a == 128u8)
+/// ```
+pub struct Color {
+    /// Red channel (`0..255`).
+    pub r: u8
+    /// Green channel (`0..255`).
+    pub g: u8
+    /// Blue channel (`0..255`).
+    pub b: u8
+    /// Alpha channel (`0` = transparent, `255` = opaque).
+    pub a: u8
+
+    /// Creates an opaque RGB color (`a = 255`).
+    pub fn rgb(r: u8, g: u8, b: u8) -> Color {
+        return Color(r: r, g: g, b: b, a: 255u8)
+    }
+
+    /// Creates an RGBA color with explicit alpha.
+    pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
+        return Color(r: r, g: g, b: b, a: a)
+    }
+
+    /// Creates an opaque grayscale color where `r == g == b == level`.
+    pub fn gray(level: u8) -> Color {
+        return Color(r: level, g: level, b: level, a: 255u8)
+    }
+
+    /// Parses a `#RGB`, `#RRGGBB`, or `#RRGGBBAA` hex string (with or without leading `#`).
+    ///
+    /// ```kraken
+    /// import "image"
+    ///
+    /// let c = try image.Color.hex("#06222B")
+    /// assert(c.r == 6u8 && c.g == 34u8 && c.b == 43u8)
+    /// ```
+    pub fn hex(text: &str) -> Color fails str {
+        let trimmed = text.trim()
+        let raw = trimmed.strip_prefix("#") else trimmed
+        let bytes = raw.bytes()
+        if bytes.len() == 3 {
+            let r = try hex_nibble(bytes[0])
+            let g = try hex_nibble(bytes[1])
+            let b = try hex_nibble(bytes[2])
+            return Color.rgb(r * 17u8, g * 17u8, b * 17u8)
+        }
+        if bytes.len() == 6 {
+            let r = try hex_byte(bytes[0], bytes[1])
+            let g = try hex_byte(bytes[2], bytes[3])
+            let b = try hex_byte(bytes[4], bytes[5])
+            return Color.rgb(r, g, b)
+        }
+        if bytes.len() == 8 {
+            let r = try hex_byte(bytes[0], bytes[1])
+            let g = try hex_byte(bytes[2], bytes[3])
+            let b = try hex_byte(bytes[4], bytes[5])
+            let a = try hex_byte(bytes[6], bytes[7])
+            return Color.rgba(r, g, b, a)
+        }
+        fail f"invalid hex color '{text}' (expected #RGB, #RRGGBB, or #RRGGBBAA)"
+    }
+
+    /// Formats the color as `#rrggbb` (when opaque) or `#rrggbbaa`.
+    pub fn to_hex(&self) -> str {
+        if self.a == 255u8 {
+            return f"#{self.r:02x}{self.g:02x}{self.b:02x}"
+        }
+        return f"#{self.r:02x}{self.g:02x}{self.b:02x}{self.a:02x}"
+    }
+
+    /// Returns a copy of this color with a different alpha value.
+    pub fn with_alpha(&self, a: u8) -> Color {
+        return Color(r: self.r, g: self.g, b: self.b, a: a)
+    }
+
+    /// Computes perceptual Rec. 709 luminance (`0..255`).
+    pub fn luminance(&self) -> u8 {
+        let l = (self.r as int) * 2126 + (self.g as int) * 7152 + (self.b as int) * 722
+        return ((l + 5000) / 10000) as u8
+    }
+
+    /// Linearly interpolates between `self` (`t = 0.0`) and `other` (`t = 1.0`).
+    pub fn lerp(&self, other: &Color, t: float) -> Color {
+        let cl = t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t
+        return Color(
+            r: clamp_u8((self.r as float) + ((other.r as float) - (self.r as float)) * cl + 0.5),
+            g: clamp_u8((self.g as float) + ((other.g as float) - (self.g as float)) * cl + 0.5),
+            b: clamp_u8((self.b as float) + ((other.b as float) - (self.b as float)) * cl + 0.5),
+            a: clamp_u8((self.a as float) + ((other.a as float) - (self.a as float)) * cl + 0.5),
+        )
+    }
+
+    /// Alpha-composites `self` (foreground) over `dst` (background) using Porter-Duff `source-over`.
+    pub fn blend_over(&self, dst: &Color) -> Color {
+        if self.a == 255u8 {
+            return self.copy()
+        }
+        if self.a == 0u8 {
+            return dst.copy()
+        }
+        let sa = (self.a as float) / 255.0
+        let da = (dst.a as float) / 255.0
+        let out_a = sa + da * (1.0 - sa)
+        if out_a <= 0.00001 {
+            return Color.rgba(0u8, 0u8, 0u8, 0u8)
+        }
+        let inv = 1.0 - sa
+        let r = ((self.r as float) * sa + (dst.r as float) * da * inv) / out_a
+        let g = ((self.g as float) * sa + (dst.g as float) * da * inv) / out_a
+        let b = ((self.b as float) * sa + (dst.b as float) * da * inv) / out_a
+        return Color(
+            r: clamp_u8(r + 0.5),
+            g: clamp_u8(g + 0.5),
+            b: clamp_u8(b + 0.5),
+            a: clamp_u8(out_a * 255.0 + 0.5),
+        )
+    }
+}
+
+/// Shorthand for `Color.rgb(r, g, b)`.
+pub fn rgb(r: u8, g: u8, b: u8) -> Color {
+    return Color.rgb(r, g, b)
+}
+
+/// Shorthand for `Color.rgba(r, g, b, a)`.
+pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
+    return Color.rgba(r, g, b, a)
+}
+
+/// Fully transparent color (`rgba(0, 0, 0, 0)`).
+pub fn transparent() -> Color {
+    return Color.rgba(0u8, 0u8, 0u8, 0u8)
+}
+
+/// Solid black (`rgb(0, 0, 0)`).
+pub fn black() -> Color {
+    return Color.rgb(0u8, 0u8, 0u8)
+}
+
+/// Solid white (`rgb(255, 255, 255)`).
+pub fn white() -> Color {
+    return Color.rgb(255u8, 255u8, 255u8)
+}
+
+fn hex_nibble(b: u8) -> u8 fails str {
+    if b >= '0' && b <= '9' {
+        return b - '0'
+    }
+    if b >= 'a' && b <= 'f' {
+        return (b - 'a') + 10u8
+    }
+    if b >= 'A' && b <= 'F' {
+        return (b - 'A') + 10u8
+    }
+    fail f"invalid hex digit '{b as char}'"
+}
+
+fn hex_byte(hi: u8, lo: u8) -> u8 fails str {
+    let h = try hex_nibble(hi)
+    let l = try hex_nibble(lo)
+    return (h << 4u8) | l
+}
+
+fn clamp_u8(v: float) -> u8 {
+    if v <= 0.0 {
+        return 0u8
+    }
+    if v >= 255.0 {
+        return 255u8
+    }
+    return (v as int) as u8
+}
+
+fn clamp_int_u8(v: int) -> u8 {
+    if v <= 0 {
+        return 0u8
+    }
+    if v >= 255 {
+        return 255u8
+    }
+    return v as u8
+}

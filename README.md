@@ -1,0 +1,40 @@
+# image
+
+Zero-dependency image decoding, encoding, resizing, filtering, compositing, and 2D drawing library for Kraken, powered by vendored `stb_image`, `stb_image_write`, and `stb_image_resize`.
+
+## Add to a project
+
+```sh
+kraken add github.com/sturrdhq/kraken-image
+```
+
+No `brew install` or system packages required — the C codecs compile directly with your project.
+
+## Quick start
+
+```kraken
+import "image"
+
+fn main() fails str {
+    // Load any PNG, JPEG, BMP, TGA, or GIF
+    let photo = try image.open("photo.jpg")
+
+    // Aspect-preserving thumbnail and save by extension
+    let thumb = try photo.resize_fit(320, 320)
+    try thumb.save("thumb.png")
+
+    // Draw a badge from scratch
+    let mut card = image.new(256, 256)
+    image.fill_gradient_v(&mut card, image.rgb(6u8, 34u8, 43u8), image.rgb(14u8, 51u8, 62u8))
+    image.fill_circle(&mut card, 128, 128, 64, image.rgb(255u8, 91u8, 58u8))
+    try card.save("badge.png")
+}
+```
+
+## Everyday API
+
+- **Load and probe:** `image.open(path)`, `image.decode(bytes)`, `image.probe(path)`, `image.probe_bytes(bytes)`, `image.decode_gif(bytes)`.
+- **Save and encode:** `img.save(path)` (auto by extension), `save_png`, `save_jpeg(path, quality)`, `save_bmp`, `save_tga`, plus in-memory `to_png`, `to_jpeg`, `to_bmp`, `to_tga`.
+- **Resize:** `img.resize(w, h)`, `img.resize_fit(max_w, max_h)`, `img.resize_cover(w, h)`, and `img.resize_with(w, h, Filter, srgb)`.
+- **Transforms & filters:** `image.crop`, `flip_h`, `flip_v`, `rotate_90`/`180`/`270`, `grayscale`, `invert`, `brightness`, `contrast`, `threshold`, `box_blur`, `sharpen`, `edge_detect`, `convolve3x3`.
+- **Compositing & 2D drawing:** `image.blit`, `copy_rect`, `fill`, `fill_rect`, `stroke_rect`, `draw_line`, `fill_circle`, `fill_gradient_v`, `fill_gradient_h`, and `Color.hex` / `lerp` / `blend_over`.

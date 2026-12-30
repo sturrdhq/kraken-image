@@ -1,0 +1,306 @@
+import "image"
+import { Color, Filter } from "image"
+import "std/fs"
+import "std/path"
+
+fn must_hex(text: &str) -> Color {
+    return Color.hex(text) else err {
+        assert(false, f"Color.hex({text}) failed: {err}")
+        return image.black()
+    }
+}
+
+test "Color hex parsing, formatting, luminance, lerp, and Porter-Duff alpha blending" {
+    let c3 = must_hex("#f80")
+    assert(c3.r == 255u8 && c3.g == 136u8 && c3.b == 0u8 && c3.a == 255u8)
+    assert(c3.to_hex() == "#ff8800")
+
+    let c6 = must_hex("06222B")
+    assert(c6.r == 6u8 && c6.g == 34u8 && c6.b == 43u8 && c6.a == 255u8)
+
+    let c8 = must_hex("#ff5b3a80")
+    assert(c8.r == 255u8 && c8.g == 91u8 && c8.b == 58u8 && c8.a == 128u8)
+    assert(c8.to_hex() == "#ff5b3a80")
+
+    let bad = Color.hex("#zzzz") else _ { Color.rgba(1u8, 2u8, 3u8, 4u8) }
+    assert(bad.r == 1u8 && bad.a == 4u8)
+
+    assert(image.black().luminance() == 0u8)
+    assert(image.white().luminance() == 255u8)
+
+    let mid = image.black().lerp(&image.white(), 0.5)
+    assert(mid.r >= 127u8 && mid.r <= 128u8)
+
+    // 50% red over opaque white -> ~(255, 127, 127, 255)
+    let fg = Color.rgba(255u8, 0u8, 0u8, 128u8)
+    let blended = fg.blend_over(&image.white())
+    assert(blended.r == 255u8 && blended.g >= 126u8 && blended.g <= 129u8 && blended.a == 255u8)
+}
+
+test "in-memory PNG, JPEG, BMP, and TGA encode/decode roundtrips and header probing" {
+    let mut src = image.new(32, 24)
+    image.fill_gradient_h(&mut src, image.rgb(255u8, 0u8, 0u8), image.rgb(0u8, 0u8, 255u8))
+    src.set(5, 5, Color.rgba(10u8, 200u8, 150u8, 120u8))
+
+    // Lossless PNG roundtrip (exact RGBA match)
+    let png = src.to_png() else err {
+        assert(false, f"to_png failed: {err}")
+        return
+    }
+    assert(png.len() > 8 && png[0] == 0x89u8 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G')
+    let info = image.probe_bytes(&png) else err {
+        assert(false, f"probe_bytes failed: {err}")
+        return
+    }
+    assert(info.width == 32 && info.height == 24 && info.channels == 4)
+
+    let dec_png = image.decode(&png) else err {
+        assert(false, f"decode PNG failed: {err}")
+        return
+    }
+    assert(dec_png.width == 32 && dec_png.height == 24)
+    assert(dec_png.data == src.data)
+
+    // JPEG roundtrip
+    let jpg = src.to_jpeg(92) else err {
+        assert(false, f"to_jpeg failed: {err}")
+        return
+    }
+    assert(jpg.len() > 4 && jpg[0] == 0xffu8 && jpg[1] == 0xd8u8)
+    let dec_jpg = image.decode(&jpg) else err {
+        assert(false, f"decode JPEG failed: {err}")
+        return
+    }
+    assert(dec_jpg.width == 32 && dec_jpg.height == 24)
+
+    // BMP roundtrip
+    let bmp = src.to_bmp() else err {
+        assert(false, f"to_bmp failed: {err}")
+        return
+    }
+    assert(bmp[0] == 'B' && bmp[1] == 'M')
+    let dec_bmp = image.decode(&bmp) else err {
+        assert(false, f"decode BMP failed: {err}")
+        return
+    }
+    assert(dec_bmp.width == 32 && dec_bmp.height == 24)
+    let p_bmp = dec_bmp.get(0, 0) else image.black()
+    assert(p_bmp.r == 255u8 && p_bmp.g == 0u8 && p_bmp.b == 0u8)
+
+    // TGA roundtrip (lossless RGBA)
+    let tga = src.to_tga() else err {
+        assert(false, f"to_tga failed: {err}")
+        return
+    }
+    let dec_tga = image.decode(&tga) else err {
+        assert(false, f"decode TGA failed: {err}")
+        return
+    }
+    assert(dec_tga.data == src.data)
+}
+
+test "disk save, open, and probe across PNG, JPG, BMP, and TGA" {
+    let dir = fs.make_temp_dir() else err {
+        assert(false, f"temp dir failed: {err}")
+        return
+    }
+
+    let mut img = image.filled(20, 12, image.rgb(40u8, 120u8, 220u8))
+    image.fill_rect(&mut img, 4, 2, 8, 6, image.rgb(255u8, 91u8, 58u8))
+
+    for ext in ["png", "jpg", "bmp", "tga"] {
+        let p = path.join(&dir, &f"out.{ext}")
+        img.save(&p) else err {
+            fs.remove_all(&dir) else _ {}
+            assert(false, f"save {ext} failed: {err}")
+            return
+        }
+        let info = image.probe(&p) else err {
+            fs.remove_all(&dir) else _ {}
+            assert(false, f"probe {ext} failed: {err}")
+            return
+        }
+        assert(info.width == 20 && info.height == 12)
+        let loaded = image.open(&p) else err {
+            fs.remove_all(&dir) else _ {}
+            assert(false, f"open {ext} failed: {err}")
+            return
+        }
+        assert(loaded.width == 20 && loaded.height == 12)
+        if ext == "png" || ext == "tga" {
+            assert(loaded.data == img.data)
+        }
+    }
+
+    fs.remove_all(&dir) else _ {}
+}
+
+test "resizing with all filters, resize_fit, and resize_cover" {
+    let src = image.filled(100, 50, image.rgb(12u8, 180u8, 90u8))
+
+    let filters = [
+        Filter.Auto,
+        Filter.Box,
+        Filter.Triangle,
+        Filter.CubicBSpline,
+        Filter.CatmullRom,
+        Filter.Mitchell,
+    ]
+    for f in &filters {
+        let r = src.resize_with(40, 20, f.copy(), true) else err {
+            assert(false, f"resize failed: {err}")
+            return
+        }
+        assert(r.width == 40 && r.height == 20)
+        let px = r.get(20, 10) else image.black()
+        assert(px.r >= 10u8 && px.r <= 14u8 && px.g >= 178u8 && px.g <= 182u8)
+    }
+
+    // 100x50 fit into 60x60 -> 60x30
+    let fit = src.resize_fit(60, 60) else err {
+        assert(false, f"resize_fit failed: {err}")
+        return
+    }
+    assert(fit.width == 60 && fit.height == 30)
+
+    // 100x50 cover 40x40 -> exact 40x40
+    let cover = src.resize_cover(40, 40) else err {
+        assert(false, f"resize_cover failed: {err}")
+        return
+    }
+    assert(cover.width == 40 && cover.height == 40)
+}
+
+test "crop, flip, and rotation transforms" {
+    // 3x2 asymmetric image with unique pixel at every coordinate
+    let mut img = image.new(3, 2)
+    img.set(0, 0, Color.rgb(1u8, 0u8, 0u8))
+    img.set(1, 0, Color.rgb(2u8, 0u8, 0u8))
+    img.set(2, 0, Color.rgb(3u8, 0u8, 0u8))
+    img.set(0, 1, Color.rgb(4u8, 0u8, 0u8))
+    img.set(1, 1, Color.rgb(5u8, 0u8, 0u8))
+    img.set(2, 1, Color.rgb(6u8, 0u8, 0u8))
+
+    let fh = img.flip_h()
+    assert((fh.get(0, 0) else image.black()).r == 3u8)
+    assert((fh.get(2, 1) else image.black()).r == 4u8)
+
+    let fv = img.flip_v()
+    assert((fv.get(0, 0) else image.black()).r == 4u8)
+    assert((fv.get(2, 1) else image.black()).r == 3u8)
+
+    let r90 = img.rotate_90()
+    assert(r90.width == 2 && r90.height == 3)
+    assert((r90.get(1, 0) else image.black()).r == 1u8)
+    assert((r90.get(0, 0) else image.black()).r == 4u8)
+
+    // 4 clockwise 90-degree rotations return the exact original image
+    let back = r90.rotate_90().rotate_90().rotate_90()
+    assert(back.width == 3 && back.height == 2 && back.data == img.data)
+
+    assert(img.rotate_180().data == img.rotate_90().rotate_90().data)
+    assert(img.rotate_270().data == img.rotate_90().rotate_90().rotate_90().data)
+
+    let cropped = img.crop(1, 0, 2, 2) else err {
+        assert(false, f"crop failed: {err}")
+        return
+    }
+    assert(cropped.width == 2 && cropped.height == 2)
+    assert((cropped.get(0, 0) else image.black()).r == 2u8)
+    assert((cropped.get(1, 1) else image.black()).r == 6u8)
+}
+
+test "color filters, blur, sharpen, edge detection, drawing, and compositing" {
+    let img = image.filled(32, 32, image.rgb(100u8, 150u8, 200u8))
+    let inv = img.invert()
+    assert((inv.get(0, 0) else image.black()) == Color.rgb(155u8, 105u8, 55u8))
+    assert(inv.invert().data == img.data)
+
+    let gray = img.grayscale()
+    let gp = gray.get(0, 0) else image.black()
+    assert(gp.r == gp.g && gp.g == gp.b && gp.a == 255u8)
+
+    let bright = img.brightness(50)
+    assert((bright.get(0, 0) else image.black()).r == 150u8)
+
+    let hi_con = img.contrast(2.0)
+    assert((hi_con.get(0, 0) else image.black()).b == 255u8)
+
+    let thr = img.threshold(180u8)
+    assert((thr.get(0, 0) else image.black()).r == 0u8)
+
+    // Drawing primitives + edge detect + box blur
+    let mut canvas = image.filled(40, 40, image.black())
+    image.fill_rect(&mut canvas, 10, 10, 20, 20, image.white())
+    image.stroke_rect(&mut canvas, 2, 2, 36, 36, 1, image.rgb(255u8, 0u8, 0u8))
+    image.draw_line(&mut canvas, 0, 0, 39, 39, image.rgb(0u8, 255u8, 0u8))
+    image.fill_circle(&mut canvas, 20, 20, 5, image.rgb(0u8, 0u8, 255u8))
+
+    assert((canvas.get(20, 20) else image.black()) == Color.rgb(0u8, 0u8, 255u8))
+    assert((canvas.get(2, 2) else image.black()) == Color.rgb(0u8, 255u8, 0u8))
+
+    let blurred = canvas.box_blur(2)
+    let center = blurred.get(10, 10) else image.black()
+    assert(center.r > 0u8 && center.r < 255u8)
+
+    let edges = canvas.edge_detect()
+    assert(edges.width == 40 && edges.height == 40)
+    let sharp = canvas.sharpen()
+    assert(sharp.width == 40 && sharp.height == 40)
+
+    // Alpha-blended blit
+    let mut bg = image.filled(16, 16, image.white())
+    let overlay = image.filled(8, 8, Color.rgba(0u8, 0u8, 0u8, 128u8))
+    bg.blit(&overlay, 4, 4)
+    let inside = bg.get(6, 6) else image.white()
+    let outside = bg.get(0, 0) else image.black()
+    assert(inside.r >= 126u8 && inside.r <= 129u8)
+    assert(outside == image.white())
+}
+
+test "from_rgb, from_rgba, to_rgb_bytes, and to_gray_bytes conversions" {
+    let rgb_in: [u8] = [255u8, 0u8, 0u8, 0u8, 255u8, 0u8]
+    let img = image.from_rgb(2, 1, &rgb_in) else err {
+        assert(false, f"from_rgb failed: {err}")
+        return
+    }
+    assert(img.pixel_count() == 2)
+    assert(img.to_rgb_bytes() == rgb_in)
+    let gray = img.to_gray_bytes()
+    assert(gray.len() == 2 && gray[1] > gray[0])
+}
+
+test "decode_gif decodes multi-frame animated GIF89a with frame delays" {
+    // Minimal valid 2-frame 1x1 animated GIF89a: frame 0 red (delay 120ms), frame 1 blue (delay 250ms)
+    let gif_bytes: [u8] = [
+        // Header: GIF89a
+        0x47u8, 0x49u8, 0x46u8, 0x38u8, 0x39u8, 0x61u8,
+        // Logical Screen Descriptor: 1x1, GCT flag (2 entries)
+        0x01u8, 0x00u8, 0x01u8, 0x00u8, 0x80u8, 0x00u8, 0x00u8,
+        // Global Color Table: 0 = red (255,0,0), 1 = blue (0,0,255)
+        0xffu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0xffu8,
+        // Graphic Control Extension (frame 0): delay = 12 (120ms)
+        0x21u8, 0xf9u8, 0x04u8, 0x00u8, 0x0cu8, 0x00u8, 0x00u8, 0x00u8,
+        // Image Descriptor (frame 0): 1x1
+        0x2cu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8,
+        // LZW data: min code size 2, pixel 0 (red)
+        0x02u8, 0x02u8, 0x44u8, 0x01u8, 0x00u8,
+        // Graphic Control Extension (frame 1): delay = 25 (250ms)
+        0x21u8, 0xf9u8, 0x04u8, 0x00u8, 0x19u8, 0x00u8, 0x00u8, 0x00u8,
+        // Image Descriptor (frame 1): 1x1
+        0x2cu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8,
+        // LZW data: min code size 2, pixel 1 (blue)
+        0x02u8, 0x02u8, 0x4cu8, 0x01u8, 0x00u8,
+        // Trailer
+        0x3bu8,
+    ]
+
+    let frames = image.decode_gif(&gif_bytes) else err {
+        assert(false, f"decode_gif failed: {err}")
+        return
+    }
+    assert(frames.len() == 2)
+    assert(frames[0].delay_ms == 120 && frames[1].delay_ms == 250)
+    assert((frames[0].image.get(0, 0) else image.black()) == Color.rgb(255u8, 0u8, 0u8))
+    assert((frames[1].image.get(0, 0) else image.black()) == Color.rgb(0u8, 0u8, 255u8))
+}

@@ -1,0 +1,152 @@
+/// 2D software drawing primitives onto an `Image` canvas.
+
+/// Fills the entire `img` with `color`.
+pub fn fill(img: &mut Image, color: Color) {
+    let mut y = 0
+    while y < img.height {
+        let mut x = 0
+        while x < img.width {
+            img.set(x, y, color.copy())
+            x += 1
+        }
+        y += 1
+    }
+}
+
+/// Draws a filled, alpha-blended rectangle at `(x, y)` of size `width x height`.
+///
+/// ```kraken
+/// import "image"
+///
+/// let mut canvas = image.filled(100, 100, image.white())
+/// image.fill_rect(&mut canvas, 10, 10, 40, 30, image.rgb(255u8, 91u8, 58u8))
+/// ```
+pub fn fill_rect(img: &mut Image, x: int, y: int, width: int, height: int, color: Color) {
+    if width <= 0 || height <= 0 {
+        return
+    }
+    let x0 = x < 0 ? 0 : x
+    let y0 = y < 0 ? 0 : y
+    let x1 = (x + width) > img.width ? img.width : (x + width)
+    let y1 = (y + height) > img.height ? img.height : (y + height)
+    let mut py = y0
+    while py < y1 {
+        let mut px = x0
+        while px < x1 {
+            img.blend_pixel(px, py, color.copy())
+            px += 1
+        }
+        py += 1
+    }
+}
+
+/// Draws a rectangular outline of `thickness` pixels at `(x, y, width, height)`.
+pub fn stroke_rect(
+    img: &mut Image,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    thickness: int,
+    color: Color,
+) {
+    if width <= 0 || height <= 0 || thickness <= 0 {
+        return
+    }
+    let t = thickness
+    fill_rect(img, x, y, width, t, color.copy())
+    fill_rect(img, x, y + height - t, width, t, color.copy())
+    if height > t * 2 {
+        fill_rect(img, x, y + t, t, height - t * 2, color.copy())
+        fill_rect(img, x + width - t, y + t, t, height - t * 2, color.copy())
+    }
+}
+
+/// Draws a 1-pixel line segment from `(x0, y0)` to `(x1, y1)` using Bresenham's algorithm.
+pub fn draw_line(img: &mut Image, x0: int, y0: int, x1: int, y1: int, color: Color) {
+    let mut x = x0
+    let mut y = y0
+    let dx = (x1 - x0) < 0 ? -(x1 - x0) : (x1 - x0)
+    let dy = (y1 - y0) < 0 ? -(y1 - y0) : (y1 - y0)
+    let sx = x0 < x1 ? 1 : -1
+    let sy = y0 < y1 ? 1 : -1
+    let mut err = dx - dy
+
+    while true {
+        img.blend_pixel(x, y, color.copy())
+        if x == x1 && y == y1 {
+            break
+        }
+        let e2 = err * 2
+        if e2 > -dy {
+            err -= dy
+            x += sx
+        }
+        if e2 < dx {
+            err += dx
+            y += sy
+        }
+    }
+}
+
+/// Draws a filled, alpha-blended circle centered at `(cx, cy)` with pixel `radius`.
+///
+/// ```kraken
+/// import "image"
+///
+/// let mut canvas = image.filled(64, 64, image.black())
+/// image.fill_circle(&mut canvas, 32, 32, 20, image.rgb(255u8, 210u8, 63u8))
+/// ```
+pub fn fill_circle(img: &mut Image, cx: int, cy: int, radius: int, color: Color) {
+    if radius <= 0 {
+        return
+    }
+    let r2 = radius * radius
+    let mut dy = -radius
+    while dy <= radius {
+        let mut dx = -radius
+        while dx <= radius {
+            if dx * dx + dy * dy <= r2 {
+                img.blend_pixel(cx + dx, cy + dy, color.copy())
+            }
+            dx += 1
+        }
+        dy += 1
+    }
+}
+
+/// Draws a vertical linear gradient from `top` to `bottom` across `img`.
+pub fn fill_gradient_v(img: &mut Image, top: Color, bottom: Color) {
+    if img.height <= 0 {
+        return
+    }
+    let denom = img.height > 1 ? (img.height - 1) as float : 1.0
+    let mut y = 0
+    while y < img.height {
+        let c = top.lerp(&bottom, (y as float) / denom)
+        let mut x = 0
+        while x < img.width {
+            img.set(x, y, c.copy())
+            x += 1
+        }
+        y += 1
+    }
+}
+
+/// Draws a horizontal linear gradient from `left` to `right` across `img`.
+pub fn fill_gradient_h(img: &mut Image, left: Color, right: Color) {
+    if img.width <= 0 {
+        return
+    }
+    let denom = img.width > 1 ? (img.width - 1) as float : 1.0
+    let mut x = 0
+    while x < img.width {
+        let c = left.lerp(&right, (x as float) / denom)
+        let mut y = 0
+        while y < img.height {
+            img.set(x, y, c.copy())
+            y += 1
+        }
+        x += 1
+    }
+}

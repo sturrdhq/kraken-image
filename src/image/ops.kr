@@ -1,0 +1,375 @@
+/// Geometric, color, compositing, and convolution operations on `Image`.
+/// Methods below attach directly to `Image` via `ops.kr`.
+
+/// Crops a rectangular sub-region `(x, y, width, height)` from `img`.
+///
+/// ```kraken
+/// import "image"
+///
+/// fn cut(img: &image.Image) -> image.Image fails str {
+///     return try image.crop(img, 10, 10, 64, 64)
+/// }
+/// ```
+pub fn crop(img: &Image, x: int, y: int, width: int, height: int) -> Image fails str {
+    if x < 0 || y < 0 || width <= 0 || height <= 0 {
+        fail f"invalid crop rectangle ({x}, {y}, {width}x{height})"
+    }
+    if x + width > img.width || y + height > img.height {
+        fail f"crop rectangle ({x}, {y}, {width}x{height}) exceeds image bounds ({img.width}x{img.height})"
+    }
+    let mut out = Image.new(width, height)
+    let mut row = 0
+    while row < height {
+        let src_row = ((y + row) * img.width + x) * 4
+        let dst_row = (row * width) * 4
+        let row_bytes = width * 4
+        let mut col = 0
+        while col < row_bytes {
+            out.data[(dst_row + col) as usize] = img.data[(src_row + col) as usize]
+            col += 1
+        }
+        row += 1
+    }
+    return out
+}
+
+/// Flips `img` horizontally (mirror left-to-right).
+pub fn flip_h(img: &Image) -> Image {
+    let mut out = Image.new(img.width, img.height)
+    let mut y = 0
+    while y < img.height {
+        let mut x = 0
+        while x < img.width {
+            if let c = img.get(x, y) {
+                out.set(img.width - 1 - x, y, c)
+            }
+            x += 1
+        }
+        y += 1
+    }
+    return out
+}
+
+/// Flips `img` vertically (mirror top-to-bottom — handy for OpenGL/GPU texture coordinates).
+pub fn flip_v(img: &Image) -> Image {
+    let mut out = Image.new(img.width, img.height)
+    let mut y = 0
+    while y < img.height {
+        let mut x = 0
+        while x < img.width {
+            if let c = img.get(x, y) {
+                out.set(x, img.height - 1 - y, c)
+            }
+            x += 1
+        }
+        y += 1
+    }
+    return out
+}
+
+/// Rotates `img` 90 degrees clockwise.
+pub fn rotate_90(img: &Image) -> Image {
+    let mut out = Image.new(img.height, img.width)
+    let mut y = 0
+    while y < img.height {
+        let mut x = 0
+        while x < img.width {
+            if let c = img.get(x, y) {
+                out.set(img.height - 1 - y, x, c)
+            }
+            x += 1
+        }
+        y += 1
+    }
+    return out
+}
+
+/// Rotates `img` 180 degrees.
+pub fn rotate_180(img: &Image) -> Image {
+    let mut out = Image.new(img.width, img.height)
+    let mut y = 0
+    while y < img.height {
+        let mut x = 0
+        while x < img.width {
+            if let c = img.get(x, y) {
+                out.set(img.width - 1 - x, img.height - 1 - y, c)
+            }
+            x += 1
+        }
+        y += 1
+    }
+    return out
+}
+
+/// Rotates `img` 270 degrees clockwise (90 degrees counter-clockwise).
+pub fn rotate_270(img: &Image) -> Image {
+    let mut out = Image.new(img.height, img.width)
+    let mut y = 0
+    while y < img.height {
+        let mut x = 0
+        while x < img.width {
+            if let c = img.get(x, y) {
+                out.set(y, img.width - 1 - x, c)
+            }
+            x += 1
+        }
+        y += 1
+    }
+    return out
+}
+
+/// Converts `img` to grayscale while preserving each pixel's alpha channel.
+pub fn grayscale(img: &Image) -> Image {
+    let mut out = img.copy()
+    let mut i = 0usize
+    while i < out.data.len() {
+        let c = Color.rgba(out.data[i], out.data[i + 1], out.data[i + 2], out.data[i + 3])
+        let l = c.luminance()
+        out.data[i] = l
+        out.data[i + 1] = l
+        out.data[i + 2] = l
+        i += 4
+    }
+    return out
+}
+
+/// Inverts the RGB channels of `img` while preserving alpha.
+pub fn invert(img: &Image) -> Image {
+    let mut out = img.copy()
+    let mut i = 0usize
+    while i < out.data.len() {
+        out.data[i] = 255u8 - out.data[i]
+        out.data[i + 1] = 255u8 - out.data[i + 1]
+        out.data[i + 2] = 255u8 - out.data[i + 2]
+        i += 4
+    }
+    return out
+}
+
+/// Shifts RGB brightness by `delta` (`-255..255`), preserving alpha.
+pub fn brightness(img: &Image, delta: int) -> Image {
+    let mut out = img.copy()
+    let mut i = 0usize
+    while i < out.data.len() {
+        out.data[i] = clamp_int_u8((out.data[i] as int) + delta)
+        out.data[i + 1] = clamp_int_u8((out.data[i + 1] as int) + delta)
+        out.data[i + 2] = clamp_int_u8((out.data[i + 2] as int) + delta)
+        i += 4
+    }
+    return out
+}
+
+/// Adjusts RGB contrast around mid-gray (`factor = 1.0` leaves image unchanged; `> 1.0` increases contrast).
+pub fn contrast(img: &Image, factor: float) -> Image {
+    let mut out = img.copy()
+    let mut i = 0usize
+    while i < out.data.len() {
+        out.data[i] = clamp_u8((((out.data[i] as float) - 128.0) * factor) + 128.0 + 0.5)
+        out.data[i + 1] = clamp_u8((((out.data[i + 1] as float) - 128.0) * factor) + 128.0 + 0.5)
+        out.data[i + 2] = clamp_u8((((out.data[i + 2] as float) - 128.0) * factor) + 128.0 + 0.5)
+        i += 4
+    }
+    return out
+}
+
+/// Converts `img` to pure black and white using luminance threshold `level` (`0..255`).
+pub fn threshold(img: &Image, level: u8) -> Image {
+    let mut out = img.copy()
+    let mut i = 0usize
+    while i < out.data.len() {
+        let c = Color.rgba(out.data[i], out.data[i + 1], out.data[i + 2], out.data[i + 3])
+        let v = c.luminance() >= level ? 255u8 : 0u8
+        out.data[i] = v
+        out.data[i + 1] = v
+        out.data[i + 2] = v
+        i += 4
+    }
+    return out
+}
+
+/// Applies a separable box blur with the given pixel `radius`.
+pub fn box_blur(img: &Image, radius: int) -> Image {
+    if radius <= 0 || img.width <= 0 || img.height <= 0 {
+        return img.copy()
+    }
+    // Horizontal pass
+    let mut temp = Image.new(img.width, img.height)
+    let mut y = 0
+    while y < img.height {
+        let mut x = 0
+        while x < img.width {
+            let mut sr = 0
+            let mut sg = 0
+            let mut sb = 0
+            let mut sa = 0
+            let mut count = 0
+            let mut dx = -radius
+            while dx <= radius {
+                let sx = clamp_coord(x + dx, img.width)
+                let idx = ((y * img.width + sx) * 4) as usize
+                sr += img.data[idx] as int
+                sg += img.data[idx + 1] as int
+                sb += img.data[idx + 2] as int
+                sa += img.data[idx + 3] as int
+                count += 1
+                dx += 1
+            }
+            temp.set(
+                x,
+                y,
+                Color.rgba(
+                    (sr / count) as u8,
+                    (sg / count) as u8,
+                    (sb / count) as u8,
+                    (sa / count) as u8,
+                ),
+            )
+            x += 1
+        }
+        y += 1
+    }
+
+    // Vertical pass
+    let mut out = Image.new(img.width, img.height)
+    y = 0
+    while y < img.height {
+        let mut x = 0
+        while x < img.width {
+            let mut sr = 0
+            let mut sg = 0
+            let mut sb = 0
+            let mut sa = 0
+            let mut count = 0
+            let mut dy = -radius
+            while dy <= radius {
+                let sy = clamp_coord(y + dy, img.height)
+                let idx = ((sy * img.width + x) * 4) as usize
+                sr += temp.data[idx] as int
+                sg += temp.data[idx + 1] as int
+                sb += temp.data[idx + 2] as int
+                sa += temp.data[idx + 3] as int
+                count += 1
+                dy += 1
+            }
+            out.set(
+                x,
+                y,
+                Color.rgba(
+                    (sr / count) as u8,
+                    (sg / count) as u8,
+                    (sb / count) as u8,
+                    (sa / count) as u8,
+                ),
+            )
+            x += 1
+        }
+        y += 1
+    }
+    return out
+}
+
+/// Applies an arbitrary 3x3 RGB convolution kernel (row-major 9 floats) to `img`, preserving alpha.
+pub fn convolve3x3(img: &Image, kernel: &[float; 9]) -> Image {
+    let mut out = img.copy()
+    let mut y = 0
+    while y < img.height {
+        let mut x = 0
+        while x < img.width {
+            let mut r = 0.0
+            let mut g = 0.0
+            let mut b = 0.0
+            let mut ky = -1
+            while ky <= 1 {
+                let sy = clamp_coord(y + ky, img.height)
+                let mut kx = -1
+                while kx <= 1 {
+                    let sx = clamp_coord(x + kx, img.width)
+                    let w = kernel[((ky + 1) * 3 + (kx + 1)) as usize]
+                    let idx = ((sy * img.width + sx) * 4) as usize
+                    r += (img.data[idx] as float) * w
+                    g += (img.data[idx + 1] as float) * w
+                    b += (img.data[idx + 2] as float) * w
+                    kx += 1
+                }
+                ky += 1
+            }
+            let a = img.data[((y * img.width + x) * 4 + 3) as usize]
+            out.set(x, y, Color.rgba(clamp_u8(r + 0.5), clamp_u8(g + 0.5), clamp_u8(b + 0.5), a))
+            x += 1
+        }
+        y += 1
+    }
+    return out
+}
+
+/// Applies a standard 3x3 sharpening kernel to `img`.
+pub fn sharpen(img: &Image) -> Image {
+    let k: [float; 9] = [0.0, -1.0, 0.0, -1.0, 5.0, -1.0, 0.0, -1.0, 0.0]
+    return convolve3x3(img, &k)
+}
+
+/// Applies a 3x3 Laplacian edge-detection filter to `img`.
+pub fn edge_detect(img: &Image) -> Image {
+    let k: [float; 9] = [-1.0, -1.0, -1.0, -1.0, 8.0, -1.0, -1.0, -1.0, -1.0]
+    return convolve3x3(img, &k)
+}
+
+/// Alpha-composites `src` onto `dst` at `(dst_x, dst_y)` (clamped cleanly to `dst` bounds).
+///
+/// ```kraken
+/// import "image"
+///
+/// let mut canvas = image.filled(64, 64, image.white())
+/// let badge = image.filled(16, 16, image.rgba(255u8, 91u8, 58u8, 180u8))
+/// image.blit(&mut canvas, &badge, 8, 8)
+/// ```
+pub fn blit(dst: &mut Image, src: &Image, dst_x: int, dst_y: int) {
+    let mut sy = 0
+    while sy < src.height {
+        let ty = dst_y + sy
+        if ty >= 0 && ty < dst.height {
+            let mut sx = 0
+            while sx < src.width {
+                let tx = dst_x + sx
+                if tx >= 0 && tx < dst.width {
+                    if let px = src.get(sx, sy) {
+                        dst.blend_pixel(tx, ty, px)
+                    }
+                }
+                sx += 1
+            }
+        }
+        sy += 1
+    }
+}
+
+/// Copies `src` pixels directly onto `dst` at `(dst_x, dst_y)` without alpha blending.
+pub fn copy_rect(dst: &mut Image, src: &Image, dst_x: int, dst_y: int) {
+    let mut sy = 0
+    while sy < src.height {
+        let ty = dst_y + sy
+        if ty >= 0 && ty < dst.height {
+            let mut sx = 0
+            while sx < src.width {
+                let tx = dst_x + sx
+                if tx >= 0 && tx < dst.width {
+                    if let px = src.get(sx, sy) {
+                        dst.set(tx, ty, px)
+                    }
+                }
+                sx += 1
+            }
+        }
+        sy += 1
+    }
+}
+
+fn clamp_coord(v: int, limit: int) -> int {
+    if v < 0 {
+        return 0
+    }
+    if v >= limit {
+        return limit - 1
+    }
+    return v
+}

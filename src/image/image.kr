@@ -1,0 +1,756 @@
+import "std/c"
+
+extern "C" from "image_shim.h" {
+    fn kimg_info_file(path: *u8, w: *mut i32, h: *mut i32, comp: *mut i32) -> i32
+    fn kimg_info_mem(data: *u8, len: i32, w: *mut i32, h: *mut i32, comp: *mut i32) -> i32
+    fn kimg_load_file(
+        path: *u8,
+        desired_channels: i32,
+        w: *mut i32,
+        h: *mut i32,
+        orig_comp: *mut i32,
+    ) -> *mut u8?
+    fn kimg_load_mem(
+        data: *u8,
+        len: i32,
+        desired_channels: i32,
+        w: *mut i32,
+        h: *mut i32,
+        orig_comp: *mut i32,
+    ) -> *mut u8?
+    fn kimg_load_gif_mem(
+        data: *u8,
+        len: i32,
+        w: *mut i32,
+        h: *mut i32,
+        frames: *mut i32,
+        comp: *mut i32,
+        delays_out: *mut (*mut i32?),
+    ) -> *mut u8?
+    fn kimg_free(ptr: *mut u8?)
+    fn kimg_free_ints(ptr: *mut i32?)
+    fn kimg_get_int(arr: *i32, index: i32) -> i32
+    fn kimg_last_error() -> *u8
+    fn kimg_write_png(path: *u8, w: i32, h: i32, comp: i32, data: *u8, stride: i32) -> i32
+    fn kimg_write_jpg(path: *u8, w: i32, h: i32, comp: i32, data: *u8, quality: i32) -> i32
+    fn kimg_write_bmp(path: *u8, w: i32, h: i32, comp: i32, data: *u8) -> i32
+    fn kimg_write_tga(path: *u8, w: i32, h: i32, comp: i32, data: *u8) -> i32
+    fn kimg_encode_png_mem(w: i32, h: i32, comp: i32, data: *u8, out_len: *mut usize) -> *mut u8?
+    fn kimg_encode_jpg_mem(
+        w: i32,
+        h: i32,
+        comp: i32,
+        data: *u8,
+        quality: i32,
+        out_len: *mut usize,
+    ) -> *mut u8?
+    fn kimg_encode_bmp_mem(w: i32, h: i32, comp: i32, data: *u8, out_len: *mut usize) -> *mut u8?
+    fn kimg_encode_tga_mem(w: i32, h: i32, comp: i32, data: *u8, out_len: *mut usize) -> *mut u8?
+    fn kimg_resize(
+        in_pixels: *u8,
+        in_w: i32,
+        in_h: i32,
+        out_pixels: *mut u8,
+        out_w: i32,
+        out_h: i32,
+        channels: i32,
+        filter: i32,
+        srgb: i32,
+    ) -> i32
+}
+
+/// Resampling filter used when resizing an `Image`.
+pub enum Filter {
+    /// Automatic filter selection (Mitchell for upsampling, Catmull-Rom for downsampling).
+    Auto
+    /// Simple box averaging (fast for integer downscales).
+    Box
+    /// Bilinear triangle filter.
+    Triangle
+    /// Smooth cubic B-spline filter.
+    CubicBSpline
+    /// Sharp Catmull-Rom cubic filter.
+    CatmullRom
+    /// Balanced Mitchell-Netravali cubic filter.
+    Mitchell
+
+    fn to_code(&self) -> i32 {
+        return when self {
+            Auto { 0i32 }
+            Box { 1i32 }
+            Triangle { 2i32 }
+            CubicBSpline { 3i32 }
+            CatmullRom { 4i32 }
+            Mitchell { 5i32 }
+        }
+    }
+}
+
+/// Basic dimensions and source channel count returned by `image.probe` without decoding pixels.
+pub struct ImageInfo {
+    /// Image width in pixels.
+    pub width: int
+    /// Image height in pixels.
+    pub height: int
+    /// Number of channels in the source file (`1` = gray, `2` = gray+alpha, `3` = RGB, `4` = RGBA).
+    pub channels: int
+}
+
+/// One decoded frame from an animated GIF, together with its frame delay in milliseconds.
+pub struct GifFrame {
+    /// Decoded RGBA frame image.
+    pub image: Image
+    /// Suggested display duration in milliseconds.
+    pub delay_ms: int
+}
+
+/// An in-memory RGBA image (`4` bytes per pixel, row-major, top-to-bottom).
+///
+/// ```kraken
+/// import "image"
+///
+/// fn make_thumb(src: &str, dst: &str) fails str {
+///     let img = try image.open(src)
+///     let thumb = try img.resize_fit(256, 256)
+///     try thumb.save(dst)
+/// }
+/// ```
+pub struct Image {
+    /// Image width in pixels.
+    pub width: int
+    /// Image height in pixels.
+    pub height: int
+    /// Tightly packed RGBA8 pixel data (`width * height * 4` bytes).
+    pub data: [u8]
+
+    /// Creates a blank transparent RGBA image of size `width x height`.
+    pub fn new(width: int, height: int) -> Image {
+        return Image.filled(width, height, transparent())
+    }
+
+    /// Creates an RGBA image of size `width x height` filled with `color`.
+    ///
+    /// ```kraken
+    /// import "image"
+    ///
+    /// let canvas = image.Image.filled(320, 240, image.rgb(6u8, 34u8, 43u8))
+    /// assert(canvas.width == 320 && canvas.height == 240)
+    /// ```
+    pub fn filled(width: int, height: int, color: Color) -> Image {
+        let w = width < 0 ? 0 : width
+        let h = height < 0 ? 0 : height
+        let count = (w * h) as usize
+        let mut data: [u8] = []
+        data.reserve(count * 4)
+        let mut i = 0usize
+        while i < count {
+            data.push(color.r)
+            data.push(color.g)
+            data.push(color.b)
+            data.push(color.a)
+            i += 1
+        }
+        return Image(width: w, height: h, data: data)
+    }
+
+    /// Wraps an existing tightly packed RGBA8 buffer (`width * height * 4` bytes).
+    pub fn from_rgba(width: int, height: int, pixels: [u8]) -> Image fails str {
+        if width <= 0 || height <= 0 {
+            fail f"image dimensions must be positive (got {width}x{height})"
+        }
+        let expected = (width * height * 4) as usize
+        if pixels.len() != expected {
+            fail f"expected {expected} RGBA bytes for {width}x{height}, got {pixels.len()}"
+        }
+        return Image(width: width, height: height, data: pixels)
+    }
+
+    /// Converts a tightly packed RGB8 buffer (`width * height * 3` bytes) into an opaque RGBA `Image`.
+    pub fn from_rgb(width: int, height: int, pixels: &[u8]) -> Image fails str {
+        if width <= 0 || height <= 0 {
+            fail f"image dimensions must be positive (got {width}x{height})"
+        }
+        let expected = (width * height * 3) as usize
+        if pixels.len() != expected {
+            fail f"expected {expected} RGB bytes for {width}x{height}, got {pixels.len()}"
+        }
+        let count = (width * height) as usize
+        let mut data: [u8] = []
+        data.reserve(count * 4)
+        let mut i = 0usize
+        while i < expected {
+            data.push(pixels[i])
+            data.push(pixels[i + 1])
+            data.push(pixels[i + 2])
+            data.push(255u8)
+            i += 3
+        }
+        return Image(width: width, height: height, data: data)
+    }
+
+    /// Returns a read-only view of the raw RGBA8 pixel buffer (ready to upload to GPU textures).
+    pub fn pixels(&self) -> &[u8] from self {
+        return &self.data
+    }
+
+    /// Returns the total number of pixels (`width * height`).
+    pub fn pixel_count(&self) -> int {
+        return self.width * self.height
+    }
+
+    /// Returns the pixel color at `(x, y)`, or `none` if out of bounds.
+    pub fn get(&self, x: int, y: int) -> Color? {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return none
+        }
+        let idx = ((y * self.width + x) * 4) as usize
+        return Color(
+            r: self.data[idx],
+            g: self.data[idx + 1],
+            b: self.data[idx + 2],
+            a: self.data[idx + 3],
+        )
+    }
+
+    /// Overwrites the pixel at `(x, y)` if in bounds.
+    pub fn set(&mut self, x: int, y: int, color: Color) {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return
+        }
+        let idx = ((y * self.width + x) * 4) as usize
+        self.data[idx] = color.r
+        self.data[idx + 1] = color.g
+        self.data[idx + 2] = color.b
+        self.data[idx + 3] = color.a
+    }
+
+    /// Alpha-blends `color` on top of the existing pixel at `(x, y)` if in bounds.
+    pub fn blend_pixel(&mut self, x: int, y: int, color: Color) {
+        let dst = self.get(x, y) else { return }
+        self.set(x, y, color.blend_over(&dst))
+    }
+
+    /// Converts the RGBA image into tightly packed RGB8 bytes (dropping alpha).
+    pub fn to_rgb_bytes(&self) -> [u8] {
+        let count = (self.width * self.height) as usize
+        let mut out: [u8] = []
+        out.reserve(count * 3)
+        let mut i = 0usize
+        while i < self.data.len() {
+            out.push(self.data[i])
+            out.push(self.data[i + 1])
+            out.push(self.data[i + 2])
+            i += 4
+        }
+        return out
+    }
+
+    /// Converts the image into single-channel 8-bit grayscale luminance bytes.
+    pub fn to_gray_bytes(&self) -> [u8] {
+        let count = (self.width * self.height) as usize
+        let mut out: [u8] = []
+        out.reserve(count)
+        let mut i = 0usize
+        while i < self.data.len() {
+            let c = Color.rgba(self.data[i], self.data[i + 1], self.data[i + 2], self.data[i + 3])
+            out.push(c.luminance())
+            i += 4
+        }
+        return out
+    }
+
+    /// Saves the image to `path`, choosing PNG, JPEG (quality 90), BMP, or TGA from the file extension.
+    ///
+    /// ```kraken
+    /// import "image"
+    ///
+    /// fn export_icon(img: &image.Image) fails str {
+    ///     try img.save("icon.png")
+    ///     try img.save("preview.jpg")
+    /// }
+    /// ```
+    pub fn save(&self, path: &str) fails str {
+        let lower = path.to_lower()
+        if lower.ends_with(".png") {
+            try self.save_png(path)
+            return
+        }
+        if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+            try self.save_jpeg(path, 90)
+            return
+        }
+        if lower.ends_with(".bmp") {
+            try self.save_bmp(path)
+            return
+        }
+        if lower.ends_with(".tga") {
+            try self.save_tga(path)
+            return
+        }
+        fail f"unsupported image extension for '{path}' (use .png, .jpg, .bmp, or .tga)"
+    }
+
+    /// Saves the image as a lossless RGBA PNG file.
+    pub fn save_png(&self, path: &str) fails str {
+        try self.check_non_empty()
+        let cpath = c.text(path) else { fail str("path contains interior NUL byte") }
+        let ok = kimg_write_png(
+            &cpath,
+            self.width as i32,
+            self.height as i32,
+            4i32,
+            &self.data,
+            (self.width * 4) as i32,
+        )
+        if ok == 0i32 {
+            fail f"failed to write PNG '{path}'"
+        }
+    }
+
+    /// Saves the image as a JPEG file (`quality` clamped to `1..100`).
+    pub fn save_jpeg(&self, path: &str, quality: int) fails str {
+        try self.check_non_empty()
+        let cpath = c.text(path) else { fail str("path contains interior NUL byte") }
+        let rgb_buf = self.to_rgb_bytes()
+        let q = quality < 1 ? 1 : quality > 100 ? 100 : quality
+        let ok = kimg_write_jpg(
+            &cpath,
+            self.width as i32,
+            self.height as i32,
+            3i32,
+            &rgb_buf,
+            q as i32,
+        )
+        if ok == 0i32 {
+            fail f"failed to write JPEG '{path}'"
+        }
+    }
+
+    /// Saves the image as an uncompressed BMP file.
+    pub fn save_bmp(&self, path: &str) fails str {
+        try self.check_non_empty()
+        let cpath = c.text(path) else { fail str("path contains interior NUL byte") }
+        let ok = kimg_write_bmp(&cpath, self.width as i32, self.height as i32, 4i32, &self.data)
+        if ok == 0i32 {
+            fail f"failed to write BMP '{path}'"
+        }
+    }
+
+    /// Saves the image as a TGA file.
+    pub fn save_tga(&self, path: &str) fails str {
+        try self.check_non_empty()
+        let cpath = c.text(path) else { fail str("path contains interior NUL byte") }
+        let ok = kimg_write_tga(&cpath, self.width as i32, self.height as i32, 4i32, &self.data)
+        if ok == 0i32 {
+            fail f"failed to write TGA '{path}'"
+        }
+    }
+
+    /// Encodes the image to PNG bytes in memory.
+    ///
+    /// ```kraken
+    /// import "image"
+    ///
+    /// fn png_bytes() -> [u8] fails str {
+    ///     let img = image.filled(16, 16, image.rgb(255u8, 91u8, 58u8))
+    ///     return try img.to_png()
+    /// }
+    /// ```
+    pub fn to_png(&self) -> [u8] fails str {
+        try self.check_non_empty()
+        let mut out_len: usize = 0
+        let ptr = kimg_encode_png_mem(
+            self.width as i32,
+            self.height as i32,
+            4i32,
+            &self.data,
+            &mut out_len,
+        ) else {
+            fail str("failed to encode PNG in memory")
+        }
+        let bytes = c.read_bytes(ptr, out_len)
+        kimg_free(ptr)
+        return bytes
+    }
+
+    /// Encodes the image to JPEG bytes in memory (`quality` clamped to `1..100`).
+    pub fn to_jpeg(&self, quality: int) -> [u8] fails str {
+        try self.check_non_empty()
+        let rgb_buf = self.to_rgb_bytes()
+        let q = quality < 1 ? 1 : quality > 100 ? 100 : quality
+        let mut out_len: usize = 0
+        let ptr = kimg_encode_jpg_mem(
+            self.width as i32,
+            self.height as i32,
+            3i32,
+            &rgb_buf,
+            q as i32,
+            &mut out_len,
+        ) else {
+            fail str("failed to encode JPEG in memory")
+        }
+        let bytes = c.read_bytes(ptr, out_len)
+        kimg_free(ptr)
+        return bytes
+    }
+
+    /// Encodes the image to BMP bytes in memory.
+    pub fn to_bmp(&self) -> [u8] fails str {
+        try self.check_non_empty()
+        let mut out_len: usize = 0
+        let ptr = kimg_encode_bmp_mem(
+            self.width as i32,
+            self.height as i32,
+            4i32,
+            &self.data,
+            &mut out_len,
+        ) else {
+            fail str("failed to encode BMP in memory")
+        }
+        let bytes = c.read_bytes(ptr, out_len)
+        kimg_free(ptr)
+        return bytes
+    }
+
+    /// Encodes the image to TGA bytes in memory.
+    pub fn to_tga(&self) -> [u8] fails str {
+        try self.check_non_empty()
+        let mut out_len: usize = 0
+        let ptr = kimg_encode_tga_mem(
+            self.width as i32,
+            self.height as i32,
+            4i32,
+            &self.data,
+            &mut out_len,
+        ) else {
+            fail str("failed to encode TGA in memory")
+        }
+        let bytes = c.read_bytes(ptr, out_len)
+        kimg_free(ptr)
+        return bytes
+    }
+
+    /// Resizes the image to `new_width x new_height` using high-quality sRGB resampling.
+    ///
+    /// ```kraken
+    /// import "image"
+    ///
+    /// fn shrink(img: &image.Image) -> image.Image fails str {
+    ///     return try img.resize(128, 128)
+    /// }
+    /// ```
+    pub fn resize(&self, new_width: int, new_height: int) -> Image fails str {
+        return try self.resize_with(new_width, new_height, Filter.Auto, true)
+    }
+
+    /// Resizes the image with an explicit resampling `Filter` and linear/sRGB colorspace control.
+    pub fn resize_with(
+        &self,
+        new_width: int,
+        new_height: int,
+        filter: Filter,
+        srgb: bool,
+    ) -> Image fails str {
+        try self.check_non_empty()
+        if new_width <= 0 || new_height <= 0 {
+            fail f"target resize dimensions must be positive (got {new_width}x{new_height})"
+        }
+        let mut out = Image.new(new_width, new_height)
+        let ok = kimg_resize(
+            &self.data,
+            self.width as i32,
+            self.height as i32,
+            &mut out.data,
+            new_width as i32,
+            new_height as i32,
+            4i32,
+            filter.to_code(),
+            srgb ? 1i32 : 0i32,
+        )
+        if ok == 0i32 {
+            fail str("image resize failed")
+        }
+        return out
+    }
+
+    /// Scales the image proportionally so it fits inside `max_width x max_height`.
+    pub fn resize_fit(&self, max_width: int, max_height: int) -> Image fails str {
+        try self.check_non_empty()
+        if max_width <= 0 || max_height <= 0 {
+            fail str("max dimensions must be positive")
+        }
+        let sx = (max_width as float) / (self.width as float)
+        let sy = (max_height as float) / (self.height as float)
+        let scale = sx < sy ? sx : sy
+        let nw = (((self.width as float) * scale) + 0.5) as int
+        let nh = (((self.height as float) * scale) + 0.5) as int
+        return try self.resize(nw < 1 ? 1 : nw, nh < 1 ? 1 : nh)
+    }
+
+    /// Scales and center-crops the image to exactly fill `target_width x target_height`.
+    pub fn resize_cover(&self, target_width: int, target_height: int) -> Image fails str {
+        try self.check_non_empty()
+        if target_width <= 0 || target_height <= 0 {
+            fail str("target dimensions must be positive")
+        }
+        let sx = (target_width as float) / (self.width as float)
+        let sy = (target_height as float) / (self.height as float)
+        let scale = sx > sy ? sx : sy
+        let sw = (((self.width as float) * scale) + 0.5) as int
+        let sh = (((self.height as float) * scale) + 0.5) as int
+        let scaled = try self.resize(
+            sw < target_width ? target_width : sw,
+            sh < target_height ? target_height : sh,
+        )
+        let cx = (scaled.width - target_width) / 2
+        let cy = (scaled.height - target_height) / 2
+        return try crop(&scaled, cx, cy, target_width, target_height)
+    }
+
+    /// Crops a rectangular sub-region `(x, y, width, height)` from this image.
+    pub fn crop(&self, x: int, y: int, width: int, height: int) -> Image fails str {
+        return try crop(self, x, y, width, height)
+    }
+
+    /// Flips this image horizontally.
+    pub fn flip_h(&self) -> Image {
+        return flip_h(self)
+    }
+
+    /// Flips this image vertically.
+    pub fn flip_v(&self) -> Image {
+        return flip_v(self)
+    }
+
+    /// Rotates this image 90 degrees clockwise.
+    pub fn rotate_90(&self) -> Image {
+        return rotate_90(self)
+    }
+
+    /// Rotates this image 180 degrees.
+    pub fn rotate_180(&self) -> Image {
+        return rotate_180(self)
+    }
+
+    /// Rotates this image 270 degrees clockwise.
+    pub fn rotate_270(&self) -> Image {
+        return rotate_270(self)
+    }
+
+    /// Converts this image to grayscale, preserving alpha.
+    pub fn grayscale(&self) -> Image {
+        return grayscale(self)
+    }
+
+    /// Inverts the RGB channels of this image, preserving alpha.
+    pub fn invert(&self) -> Image {
+        return invert(self)
+    }
+
+    /// Adjusts brightness by `delta` (`-255..255`).
+    pub fn brightness(&self, delta: int) -> Image {
+        return brightness(self, delta)
+    }
+
+    /// Adjusts contrast around mid-gray (`1.0` = unchanged).
+    pub fn contrast(&self, factor: float) -> Image {
+        return contrast(self, factor)
+    }
+
+    /// Converts this image to black and white at luminance `level`.
+    pub fn threshold(&self, level: u8) -> Image {
+        return threshold(self, level)
+    }
+
+    /// Applies a separable box blur of `radius` pixels.
+    pub fn box_blur(&self, radius: int) -> Image {
+        return box_blur(self, radius)
+    }
+
+    /// Applies a 3x3 sharpening filter.
+    pub fn sharpen(&self) -> Image {
+        return sharpen(self)
+    }
+
+    /// Applies a 3x3 Laplacian edge-detection filter.
+    pub fn edge_detect(&self) -> Image {
+        return edge_detect(self)
+    }
+
+    /// Applies a custom 3x3 convolution kernel.
+    pub fn convolve3x3(&self, kernel: &[float; 9]) -> Image {
+        return convolve3x3(self, kernel)
+    }
+
+    /// Alpha-composites `src` onto this image at `(dst_x, dst_y)`.
+    pub fn blit(&mut self, src: &Image, dst_x: int, dst_y: int) {
+        blit(self, src, dst_x, dst_y)
+    }
+
+    /// Overwrites pixels from `src` onto this image at `(dst_x, dst_y)` without blending.
+    pub fn copy_rect(&mut self, src: &Image, dst_x: int, dst_y: int) {
+        copy_rect(self, src, dst_x, dst_y)
+    }
+
+    fn check_non_empty(&self) fails str {
+        if self.width <= 0 ||
+            self.height <= 0 ||
+            self.data.len() != (self.width * self.height * 4) as usize
+        {
+            fail str("image is empty or has invalid pixel buffer length")
+        }
+    }
+}
+
+/// Creates a blank transparent RGBA `Image`.
+pub fn new(width: int, height: int) -> Image {
+    return Image.new(width, height)
+}
+
+/// Creates an RGBA `Image` filled with `color`.
+pub fn filled(width: int, height: int, color: Color) -> Image {
+    return Image.filled(width, height, color)
+}
+
+/// Wraps an existing RGBA8 byte buffer as an `Image`.
+pub fn from_rgba(width: int, height: int, pixels: [u8]) -> Image fails str {
+    return try Image.from_rgba(width, height, pixels)
+}
+
+/// Converts an RGB8 byte buffer into an opaque RGBA `Image`.
+pub fn from_rgb(width: int, height: int, pixels: &[u8]) -> Image fails str {
+    return try Image.from_rgb(width, height, pixels)
+}
+
+/// Opens and decodes a PNG, JPEG, BMP, TGA, GIF, PSD, HDR, PIC, or PNM image file into RGBA.
+///
+/// ```kraken
+/// import "image"
+///
+/// fn inspect(path: &str) fails str {
+///     let img = try image.open(path)
+///     print(img.width, img.height)
+/// }
+/// ```
+pub fn open(path: &str) -> Image fails str {
+    let cpath = c.text(path) else { fail str("path contains interior NUL byte") }
+    let mut w: i32 = 0
+    let mut h: i32 = 0
+    let mut orig: i32 = 0
+    let ptr = kimg_load_file(&cpath, 4i32, &mut w, &mut h, &mut orig) else {
+        let reason = c.read_text(kimg_last_error()) else str("failed to load image")
+        fail f"could not open image '{path}': {reason}"
+    }
+    let byte_len = ((w as int) * (h as int) * 4) as usize
+    let bytes = c.read_bytes(ptr, byte_len)
+    kimg_free(ptr)
+    return Image(width: w as int, height: h as int, data: bytes)
+}
+
+/// Decodes a PNG, JPEG, BMP, TGA, GIF, PSD, HDR, PIC, or PNM byte buffer into RGBA.
+///
+/// ```kraken
+/// import "image"
+///
+/// fn roundtrip(raw: &[u8]) -> image.Image fails str {
+///     return try image.decode(raw)
+/// }
+/// ```
+pub fn decode(data: &[u8]) -> Image fails str {
+    if data.is_empty() {
+        fail str("cannot decode empty image buffer")
+    }
+    let mut w: i32 = 0
+    let mut h: i32 = 0
+    let mut orig: i32 = 0
+    let ptr = kimg_load_mem(data, data.len() as i32, 4i32, &mut w, &mut h, &mut orig) else {
+        let reason = c.read_text(kimg_last_error()) else str("failed to decode image")
+        fail f"could not decode image: {reason}"
+    }
+    let byte_len = ((w as int) * (h as int) * 4) as usize
+    let bytes = c.read_bytes(ptr, byte_len)
+    kimg_free(ptr)
+    return Image(width: w as int, height: h as int, data: bytes)
+}
+
+/// Reads an image file's dimensions and source channel count without decoding its pixels.
+pub fn probe(path: &str) -> ImageInfo fails str {
+    let cpath = c.text(path) else { fail str("path contains interior NUL byte") }
+    let mut w: i32 = 0
+    let mut h: i32 = 0
+    let mut comp: i32 = 0
+    let ok = kimg_info_file(&cpath, &mut w, &mut h, &mut comp)
+    if ok == 0i32 {
+        let reason = c.read_text(kimg_last_error()) else str("unrecognized image")
+        fail f"could not probe image '{path}': {reason}"
+    }
+    return ImageInfo(width: w as int, height: h as int, channels: comp as int)
+}
+
+/// Reads an encoded image buffer's dimensions and source channel count without decoding its pixels.
+pub fn probe_bytes(data: &[u8]) -> ImageInfo fails str {
+    if data.is_empty() {
+        fail str("cannot probe empty image buffer")
+    }
+    let mut w: i32 = 0
+    let mut h: i32 = 0
+    let mut comp: i32 = 0
+    let ok = kimg_info_mem(data, data.len() as i32, &mut w, &mut h, &mut comp)
+    if ok == 0i32 {
+        let reason = c.read_text(kimg_last_error()) else str("unrecognized image")
+        fail f"could not probe image buffer: {reason}"
+    }
+    return ImageInfo(width: w as int, height: h as int, channels: comp as int)
+}
+
+/// Decodes all frames of an animated (or single-frame) GIF from bytes in memory.
+pub fn decode_gif(data: &[u8]) -> [GifFrame] fails str {
+    if data.is_empty() {
+        fail str("cannot decode empty GIF buffer")
+    }
+    let mut w: i32 = 0
+    let mut h: i32 = 0
+    let mut frame_count: i32 = 0
+    let mut comp: i32 = 0
+    let mut delays_ptr: *mut i32? = none
+    let ptr = kimg_load_gif_mem(
+        data,
+        data.len() as i32,
+        &mut w,
+        &mut h,
+        &mut frame_count,
+        &mut comp,
+        &mut delays_ptr,
+    ) else {
+        let reason = c.read_text(kimg_last_error()) else str("invalid GIF")
+        fail f"could not decode GIF: {reason}"
+    }
+
+    let fw = w as int
+    let fh = h as int
+    let fc = frame_count as int
+    let frame_bytes = (fw * fh * 4) as usize
+    let all_pixels = c.read_bytes(ptr, frame_bytes * (fc as usize))
+    kimg_free(ptr)
+
+    let mut delays: [int] = []
+    if let dp = delays_ptr {
+        let mut f = 0
+        while f < fc {
+            delays.push(kimg_get_int(dp, f as i32) as int)
+            f += 1
+        }
+        kimg_free_ints(dp)
+    }
+
+    let mut out: [GifFrame] = []
+    let mut idx = 0usize
+    while idx < (fc as usize) {
+        let start = idx * frame_bytes
+        let slice = all_pixels[start..start + frame_bytes].copy()
+        let delay = idx < delays.len() ? delays[idx] : 100
+        out.push(GifFrame(image: Image(width: fw, height: fh, data: slice), delay_ms: delay))
+        idx += 1
+    }
+    return out
+}

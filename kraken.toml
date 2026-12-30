@@ -1,0 +1,10 @@
+[package]
+name = "image"
+version = "0.1.0"
+edition = "2026"
+kraken = "0.7"
+entry = "src/main.kr"
+
+[c]
+sources = ["c/image_shim.c"]
+include = ["c"]
