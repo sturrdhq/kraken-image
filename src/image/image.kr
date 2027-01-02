@@ -734,6 +734,11 @@ pub fn decode_gif(data: &[u8]) -> [GifFrame] fails str {
     let fw = w as int
     let fh = h as int
     let fc = frame_count as int
+    if fw <= 0 || fh <= 0 || fc <= 0 {
+        kimg_free(ptr)
+        if let dp = delays_ptr { kimg_free_ints(dp) }
+        fail str("the GIF has no pixels")
+    }
     let frame_bytes = (fw * fh * 4) as usize
     let all_pixels = c.read_bytes(ptr, frame_bytes * (fc as usize))
     kimg_free(ptr)
