@@ -1,17 +1,7 @@
 /// 2D software drawing primitives onto an `Image` canvas.
 
 /// Fills the entire `img` with `color`.
-pub fn fill(img: &mut Image, color: Color) {
-    let mut y = 0
-    while y < img.height {
-        let mut x = 0
-        while x < img.width {
-            img.set(x, y, color.copy())
-            x += 1
-        }
-        y += 1
-    }
-}
+pub fn fill(img: &mut Image, color: Color) { *img = Image.filled(img.width, img.height, color) }
 
 /// Draws a filled, alpha-blended rectangle at `(x, y)` of size `width x height`.
 ///
@@ -25,10 +15,10 @@ pub fn fill_rect(img: &mut Image, x: int, y: int, width: int, height: int, color
     if width <= 0 || height <= 0 {
         return
     }
-    let x0 = x < 0 ? 0 : x
-    let y0 = y < 0 ? 0 : y
-    let x1 = (x + width) > img.width ? img.width : (x + width)
-    let y1 = (y + height) > img.height ? img.height : (y + height)
+    let x0 = x.max(0)
+    let y0 = y.max(0)
+    let x1 = x.saturating_add(width).min(img.width)
+    let y1 = y.saturating_add(height).min(img.height)
     let mut py = y0
     while py < y1 {
         let mut px = x0
@@ -53,39 +43,57 @@ pub fn stroke_rect(
     if width <= 0 || height <= 0 || thickness <= 0 {
         return
     }
-    let t = thickness
+    let t = thickness.min(width).min(height)
+    // So thick that nothing is left inside. Without this, one half would be drawn twice.
+    if t * 2 >= width || t * 2 >= height {
+        fill_rect(img, x, y, width, height, color)
+        return
+    }
     fill_rect(img, x, y, width, t, color.copy())
-    fill_rect(img, x, y + height - t, width, t, color.copy())
+    fill_rect(img, x, y.saturating_add(height - t), width, t, color.copy())
     if height > t * 2 {
-        fill_rect(img, x, y + t, t, height - t * 2, color.copy())
-        fill_rect(img, x + width - t, y + t, t, height - t * 2, color.copy())
+        fill_rect(img, x, y.saturating_add(t), t, height - t * 2, color.copy())
+        fill_rect(
+            img,
+            x.saturating_add(width - t),
+            y.saturating_add(t),
+            t,
+            height - t * 2,
+            color.copy(),
+        )
     }
 }
 
 /// Draws a 1-pixel line segment from `(x0, y0)` to `(x1, y1)` using Bresenham's algorithm.
 pub fn draw_line(img: &mut Image, x0: int, y0: int, x1: int, y1: int, color: Color) {
-    let mut x = x0
-    let mut y = y0
-    let dx = (x1 - x0) < 0 ? -(x1 - x0) : (x1 - x0)
-    let dy = (y1 - y0) < 0 ? -(y1 - y0) : (y1 - y0)
-    let sx = x0 < x1 ? 1 : -1
-    let sy = y0 < y1 ? 1 : -1
-    let mut err = dx - dy
-
-    while true {
-        img.blend_pixel(x, y, color.copy())
-        if x == x1 && y == y1 {
-            break
+    // Ends far outside would only cost time, and with very large ones the numbers wouldn't fit.
+    let far = 1000000000
+    let fx0 = x0.clamp(-far, far)
+    let fy0 = y0.clamp(-far, far)
+    let fx1 = x1.clamp(-far, far)
+    let fy1 = y1.clamp(-far, far)
+    let dx = (fx1 - fx0).abs()
+    let dy = (fy1 - fy0).abs()
+    let sx = fx0 < fx1 ? 1 : -1
+    let sy = fy0 < fy1 ? 1 : -1
+    // One step for each pixel of the longer side. Only the steps inside of the image are taken.
+    let steps = dx.max(dy)
+    let is_wide = dx >= dy
+    let from_here = is_wide ? fx0 : fy0
+    let dir = is_wide ? sx : sy
+    let limit = is_wide ? img.width : img.height
+    let first = (dir > 0 ? -from_here : from_here - (limit - 1)).max(0)
+    let last = (dir > 0 ? limit - 1 - from_here : from_here).min(steps)
+    let short = is_wide ? dy : dx
+    let mut i = first
+    while i <= last {
+        let side = steps == 0 ? 0 : (i * short * 2 + steps) / (steps * 2)
+        if is_wide {
+            img.blend_pixel(fx0 + sx * i, fy0 + sy * side, color.copy())
+        } else {
+            img.blend_pixel(fx0 + sx * side, fy0 + sy * i, color.copy())
         }
-        let e2 = err * 2
-        if e2 > -dy {
-            err -= dy
-            x += sx
-        }
-        if e2 < dx {
-            err += dx
-            y += sy
-        }
+        i += 1
     }
 }
 
@@ -98,20 +106,22 @@ pub fn draw_line(img: &mut Image, x0: int, y0: int, x1: int, y1: int, color: Col
 /// image.fill_circle(&mut canvas, 32, 32, 20, image.rgb(255u8, 210u8, 63u8))
 /// ```
 pub fn fill_circle(img: &mut Image, cx: int, cy: int, radius: int, color: Color) {
-    if radius <= 0 {
-        return
-    }
-    let r2 = radius * radius
-    let mut dy = -radius
-    while dy <= radius {
-        let mut dx = -radius
-        while dx <= radius {
-            if dx * dx + dy * dy <= r2 {
-                img.blend_pixel(cx + dx, cy + dy, color.copy())
+    if radius <= 0 { return }
+    // Only the rows and the pixels that can be seen.
+    for y in cy.saturating_sub(radius).max(0)..cy
+        .saturating_add(radius)
+        .saturating_add(1)
+        .min(img.height) {
+        for x in cx.saturating_sub(radius).max(0)..cx
+            .saturating_add(radius)
+            .saturating_add(1)
+            .min(img.width) {
+            let dx = (x.saturating_sub(cx)) as float
+            let dy = (y.saturating_sub(cy)) as float
+            if dx * dx + dy * dy <= (radius as float) * (radius as float) {
+                img.blend_pixel(x, y, color.copy())
             }
-            dx += 1
         }
-        dy += 1
     }
 }
 

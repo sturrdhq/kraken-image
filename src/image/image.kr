@@ -1,15 +1,8 @@
 import "std/c"
+import "std/fs"
 
 extern "C" from "image_shim.h" {
-    fn kimg_info_file(path: *u8, w: *mut i32, h: *mut i32, comp: *mut i32) -> i32
     fn kimg_info_mem(data: *u8, len: i32, w: *mut i32, h: *mut i32, comp: *mut i32) -> i32
-    fn kimg_load_file(
-        path: *u8,
-        desired_channels: i32,
-        w: *mut i32,
-        h: *mut i32,
-        orig_comp: *mut i32,
-    ) -> *mut u8?
     fn kimg_load_mem(
         data: *u8,
         len: i32,
@@ -31,10 +24,6 @@ extern "C" from "image_shim.h" {
     fn kimg_free_ints(ptr: *mut i32?)
     fn kimg_get_int(arr: *i32, index: i32) -> i32
     fn kimg_last_error() -> *u8
-    fn kimg_write_png(path: *u8, w: i32, h: i32, comp: i32, data: *u8, stride: i32) -> i32
-    fn kimg_write_jpg(path: *u8, w: i32, h: i32, comp: i32, data: *u8, quality: i32) -> i32
-    fn kimg_write_bmp(path: *u8, w: i32, h: i32, comp: i32, data: *u8) -> i32
-    fn kimg_write_tga(path: *u8, w: i32, h: i32, comp: i32, data: *u8) -> i32
     fn kimg_encode_png_mem(w: i32, h: i32, comp: i32, data: *u8, out_len: *mut usize) -> *mut u8?
     fn kimg_encode_jpg_mem(
         w: i32,
@@ -137,19 +126,21 @@ pub struct Image {
     /// assert(canvas.width == 320 && canvas.height == 240)
     /// ```
     pub fn filled(width: int, height: int, color: Color) -> Image {
-        let w = width < 0 ? 0 : width
-        let h = height < 0 ? 0 : height
-        let count = (w * h) as usize
+        let w = width.max(0)
+        let h = height.max(0)
+        let wanted = pixels_of(w, h)
+        assert(
+            wanted.is_some(),
+            f"an image of {w}x{h} is too large: at most {MOST_BYTES / 4} pixels fit",
+        )
+        let count = wanted else 0
         let mut data: [u8] = []
         data.reserve(count * 4)
-        let mut i = 0usize
-        while i < count {
-            data.push(color.r)
-            data.push(color.g)
-            data.push(color.b)
-            data.push(color.a)
-            i += 1
-        }
+        let pixel: [u8] = [color.r, color.g, color.b, color.a]
+        // One row by pixels, and the others as copies of it.
+        for _ in 0..w.min(count as int) { data.extend(&pixel) }
+        let row = data.copy()
+        for _ in 1..h { data.extend(&row) }
         return Image(width: w, height: h, data: data)
     }
 
@@ -158,7 +149,8 @@ pub struct Image {
         if width <= 0 || height <= 0 {
             fail f"image dimensions must be positive (got {width}x{height})"
         }
-        let expected = (width * height * 4) as usize
+        let count = pixels_of(width, height) else { fail too_large(width, height) }
+        let expected = count * 4
         if pixels.len() != expected {
             fail f"expected {expected} RGBA bytes for {width}x{height}, got {pixels.len()}"
         }
@@ -170,11 +162,11 @@ pub struct Image {
         if width <= 0 || height <= 0 {
             fail f"image dimensions must be positive (got {width}x{height})"
         }
-        let expected = (width * height * 3) as usize
+        let count = pixels_of(width, height) else { fail too_large(width, height) }
+        let expected = count * 3
         if pixels.len() != expected {
             fail f"expected {expected} RGB bytes for {width}x{height}, got {pixels.len()}"
         }
-        let count = (width * height) as usize
         let mut data: [u8] = []
         data.reserve(count * 4)
         let mut i = 0usize
@@ -232,11 +224,10 @@ pub struct Image {
 
     /// Converts the RGBA image into tightly packed RGB8 bytes (dropping alpha).
     pub fn to_rgb_bytes(&self) -> [u8] {
-        let count = (self.width * self.height) as usize
         let mut out: [u8] = []
-        out.reserve(count * 3)
+        out.reserve(self.data.len() / 4 * 3)
         let mut i = 0usize
-        while i < self.data.len() {
+        while i + 4 <= self.data.len() {
             out.push(self.data[i])
             out.push(self.data[i + 1])
             out.push(self.data[i + 2])
@@ -247,11 +238,10 @@ pub struct Image {
 
     /// Converts the image into single-channel 8-bit grayscale luminance bytes.
     pub fn to_gray_bytes(&self) -> [u8] {
-        let count = (self.width * self.height) as usize
         let mut out: [u8] = []
-        out.reserve(count)
+        out.reserve(self.data.len() / 4)
         let mut i = 0usize
-        while i < self.data.len() {
+        while i + 4 <= self.data.len() {
             let c = Color.rgba(self.data[i], self.data[i + 1], self.data[i + 2], self.data[i + 3])
             out.push(c.luminance())
             i += 4
@@ -292,58 +282,22 @@ pub struct Image {
 
     /// Saves the image as a lossless RGBA PNG file.
     pub fn save_png(&self, path: &str) fails str {
-        try self.check_non_empty()
-        let cpath = c.text(path) else { fail str("path contains interior NUL byte") }
-        let ok = kimg_write_png(
-            &cpath,
-            self.width as i32,
-            self.height as i32,
-            4i32,
-            &self.data,
-            (self.width * 4) as i32,
-        )
-        if ok == 0i32 {
-            fail f"failed to write PNG '{path}'"
-        }
+        try write_image(path, &try self.to_png())
     }
 
     /// Saves the image as a JPEG file (`quality` clamped to `1..100`).
     pub fn save_jpeg(&self, path: &str, quality: int) fails str {
-        try self.check_non_empty()
-        let cpath = c.text(path) else { fail str("path contains interior NUL byte") }
-        let rgb_buf = self.to_rgb_bytes()
-        let q = quality < 1 ? 1 : quality > 100 ? 100 : quality
-        let ok = kimg_write_jpg(
-            &cpath,
-            self.width as i32,
-            self.height as i32,
-            3i32,
-            &rgb_buf,
-            q as i32,
-        )
-        if ok == 0i32 {
-            fail f"failed to write JPEG '{path}'"
-        }
+        try write_image(path, &try self.to_jpeg(quality))
     }
 
     /// Saves the image as an uncompressed BMP file.
     pub fn save_bmp(&self, path: &str) fails str {
-        try self.check_non_empty()
-        let cpath = c.text(path) else { fail str("path contains interior NUL byte") }
-        let ok = kimg_write_bmp(&cpath, self.width as i32, self.height as i32, 4i32, &self.data)
-        if ok == 0i32 {
-            fail f"failed to write BMP '{path}'"
-        }
+        try write_image(path, &try self.to_bmp())
     }
 
     /// Saves the image as a TGA file.
     pub fn save_tga(&self, path: &str) fails str {
-        try self.check_non_empty()
-        let cpath = c.text(path) else { fail str("path contains interior NUL byte") }
-        let ok = kimg_write_tga(&cpath, self.width as i32, self.height as i32, 4i32, &self.data)
-        if ok == 0i32 {
-            fail f"failed to write TGA '{path}'"
-        }
+        try write_image(path, &try self.to_tga())
     }
 
     /// Encodes the image to PNG bytes in memory.
@@ -376,6 +330,7 @@ pub struct Image {
     /// Encodes the image to JPEG bytes in memory (`quality` clamped to `1..100`).
     pub fn to_jpeg(&self, quality: int) -> [u8] fails str {
         try self.check_non_empty()
+        try self.check_sides(65535, "JPEG")
         let rgb_buf = self.to_rgb_bytes()
         let q = quality < 1 ? 1 : quality > 100 ? 100 : quality
         let mut out_len: usize = 0
@@ -415,6 +370,7 @@ pub struct Image {
     /// Encodes the image to TGA bytes in memory.
     pub fn to_tga(&self) -> [u8] fails str {
         try self.check_non_empty()
+        try self.check_sides(65535, "TGA")
         let mut out_len: usize = 0
         let ptr = kimg_encode_tga_mem(
             self.width as i32,
@@ -455,6 +411,7 @@ pub struct Image {
         if new_width <= 0 || new_height <= 0 {
             fail f"target resize dimensions must be positive (got {new_width}x{new_height})"
         }
+        if pixels_of(new_width, new_height).is_none() { fail too_large(new_width, new_height) }
         let mut out = Image.new(new_width, new_height)
         let ok = kimg_resize(
             &self.data,
@@ -592,12 +549,19 @@ pub struct Image {
         copy_rect(self, src, dst_x, dst_y)
     }
 
+    /// The C code believes the width and the height. Everybody can change these fields, so this has to come before each call.
     fn check_non_empty(&self) fails str {
-        if self.width <= 0 ||
-            self.height <= 0 ||
-            self.data.len() != (self.width * self.height * 4) as usize
-        {
+        let count = pixels_of(self.width, self.height) else {
+            fail too_large(self.width, self.height)
+        }
+        if self.width <= 0 || self.height <= 0 || self.data.len() != count * 4 {
             fail str("image is empty or has invalid pixel buffer length")
+        }
+    }
+
+    fn check_sides(&self, most: int, format: &str) fails str {
+        if self.width > most || self.height > most {
+            fail f"{format} can't be larger than {most}x{most}, but this is {self.width}x{self.height}: use PNG"
         }
     }
 }
@@ -622,43 +586,52 @@ pub fn from_rgb(width: int, height: int, pixels: &[u8]) -> Image fails str {
     return try Image.from_rgb(width, height, pixels)
 }
 
-/// Opens and decodes a PNG, JPEG, BMP, TGA, GIF, PSD, HDR, PIC, or PNM image file into RGBA.
-///
-/// ```kraken
-/// import "image"
-///
-/// fn inspect(path: &str) fails str {
-///     let img = try image.open(path)
-///     print(img.width, img.height)
-/// }
-/// ```
-pub fn open(path: &str) -> Image fails str {
-    let cpath = c.text(path) else { fail str("path contains interior NUL byte") }
-    let mut w: i32 = 0
-    let mut h: i32 = 0
-    let mut orig: i32 = 0
-    let ptr = kimg_load_file(&cpath, 4i32, &mut w, &mut h, &mut orig) else {
-        let reason = c.read_text(kimg_last_error()) else str("failed to load image")
-        fail f"could not open image '{path}': {reason}"
-    }
-    let byte_len = ((w as int) * (h as int) * 4) as usize
-    let bytes = c.read_bytes(ptr, byte_len)
-    kimg_free(ptr)
-    return Image(width: w as int, height: h as int, data: bytes)
+/// The largest image that `open`, `decode` and `decode_gif` take: 100 million pixels, which need 400 MB. A small file can
+/// claim to be as large as it likes, so files from outside need a limit. `decode_up_to` takes another one.
+pub const MOST_PIXELS: int = 100000000
+
+/// The C code counts with 32 bits.
+const MOST_BYTES: int = 2000000000
+const MOST_SIDE: int = 1000000
+
+/// How many pixels an image of this size has. `none` if there are too many for the C code.
+fn pixels_of(width: int, height: int) -> usize? {
+    if width < 0 || height < 0 || width > MOST_SIDE || height > MOST_SIDE { return none }
+    // 1 byte more for each row, as PNG has it.
+    if (width * 4 + 1) * height > MOST_BYTES { return none }
+    return (width * height) as usize
 }
 
-/// Decodes a PNG, JPEG, BMP, TGA, GIF, PSD, HDR, PIC, or PNM byte buffer into RGBA.
+fn too_large(width: int, height: int) -> str { return f"an image of {width}x{height} is too large" }
+
+/// Writes the finished file in one go, so that an image that can't be encoded leaves no half file behind.
+fn write_image(path: &str, data: &[u8]) fails str {
+    fs.write_bytes(path, data) else err { fail f"could not write image '{path}': {err}" }
+}
+
+/// Opens and decodes a PNG, JPEG, BMP, TGA, GIF or PNM image file into RGBA.
 ///
 /// ```kraken
 /// import "image"
 ///
-/// fn roundtrip(raw: &[u8]) -> image.Image fails str {
-///     return try image.decode(raw)
-/// }
+/// let img = try image.open("photo.jpg")
+/// print(img.width, img.height)
 /// ```
-pub fn decode(data: &[u8]) -> Image fails str {
-    if data.is_empty() {
-        fail str("cannot decode empty image buffer")
+pub fn open(path: &str) -> Image fails str {
+    let data = fs.read_bytes(path) else err { fail f"could not open image '{path}': {err}" }
+    return decode(&data) else err { fail f"could not open image '{path}': {err}" }
+}
+
+/// Decodes a PNG, JPEG, BMP, TGA, GIF or PNM byte buffer into RGBA. It takes at most `MOST_PIXELS`.
+pub fn decode(data: &[u8]) -> Image fails str { return try decode_up_to(data, MOST_PIXELS) }
+
+/// The same as `decode`, with your own limit. For images that users send you, take the smallest limit that works.
+pub fn decode_up_to(data: &[u8], max_pixels: int) -> Image fails str {
+    let info = try probe_bytes(data)
+    if info.width > max_pixels / info.height.max(1) ||
+        pixels_of(info.width, info.height).is_none()
+    {
+        fail f"the image is {info.width}x{info.height}, which is more than {max_pixels} pixels"
     }
     let mut w: i32 = 0
     let mut h: i32 = 0
@@ -675,16 +648,8 @@ pub fn decode(data: &[u8]) -> Image fails str {
 
 /// Reads an image file's dimensions and source channel count without decoding its pixels.
 pub fn probe(path: &str) -> ImageInfo fails str {
-    let cpath = c.text(path) else { fail str("path contains interior NUL byte") }
-    let mut w: i32 = 0
-    let mut h: i32 = 0
-    let mut comp: i32 = 0
-    let ok = kimg_info_file(&cpath, &mut w, &mut h, &mut comp)
-    if ok == 0i32 {
-        let reason = c.read_text(kimg_last_error()) else str("unrecognized image")
-        fail f"could not probe image '{path}': {reason}"
-    }
-    return ImageInfo(width: w as int, height: h as int, channels: comp as int)
+    let data = fs.read_bytes(path) else err { fail f"could not probe image '{path}': {err}" }
+    return probe_bytes(&data) else err { fail f"could not probe image '{path}': {err}" }
 }
 
 /// Reads an encoded image buffer's dimensions and source channel count without decoding its pixels.
@@ -692,6 +657,7 @@ pub fn probe_bytes(data: &[u8]) -> ImageInfo fails str {
     if data.is_empty() {
         fail str("cannot probe empty image buffer")
     }
+    try check_file_size(data)
     let mut w: i32 = 0
     let mut h: i32 = 0
     let mut comp: i32 = 0
@@ -703,10 +669,49 @@ pub fn probe_bytes(data: &[u8]) -> ImageInfo fails str {
     return ImageInfo(width: w as int, height: h as int, channels: comp as int)
 }
 
+fn check_file_size(data: &[u8]) fails str {
+    if data.len() > MOST_BYTES as usize { fail str("the image file is larger than 2 GB") }
+}
+
+/// Counts the frames of a GIF without decoding them. It goes from block to block and skips what is in them.
+fn gif_frames(data: &[u8]) -> int {
+    let mut frames = 0
+    let mut pos = 13usize
+    let flags = data.get(10) else { return 0 }
+    if flags & 0x80 != 0 { pos += 3usize << ((flags & 7) as usize + 1) }
+    while true {
+        let kind = data.get(pos) else { return frames }
+        pos += 1
+        if kind == 0x2C {
+            frames += 1
+            let its_flags = data.get(pos + 8) else { return frames }
+            pos += 9
+            if its_flags & 0x80 != 0 { pos += 3usize << ((its_flags & 7) as usize + 1) }
+            pos += 1
+        } else if kind == 0x21 {
+            pos += 1
+        } else {
+            return frames
+        }
+        while true {
+            let size = data.get(pos) else { return frames }
+            pos += size as usize + 1
+            if size == 0 { break }
+        }
+    }
+}
+
 /// Decodes all frames of an animated (or single-frame) GIF from bytes in memory.
 pub fn decode_gif(data: &[u8]) -> [GifFrame] fails str {
     if data.is_empty() {
         fail str("cannot decode empty GIF buffer")
+    }
+    try check_file_size(data)
+    // The C code would hold all frames in memory before it says how many there are.
+    let info = try probe_bytes(data)
+    let frames_there = gif_frames(data)
+    if info.width * info.height > MOST_PIXELS / frames_there.max(1) {
+        fail f"the GIF has {frames_there} frames of {info.width}x{info.height}, which is more than {MOST_PIXELS} pixels"
     }
     let mut w: i32 = 0
     let mut h: i32 = 0

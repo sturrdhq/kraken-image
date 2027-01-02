@@ -3,25 +3,23 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Only what people really use. Each format less is C code less that reads files from outside. */
+#define STBI_NO_STDIO
+#define STBI_NO_PSD
+#define STBI_NO_HDR
+#define STBI_NO_PIC
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 
+#define STBI_WRITE_NO_STDIO
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
 #define STB_IMAGE_RESIZE_IMPLEMENTATION
 #include "stb_image_resize.h"
 
-int kimg_info_file(const char *path, int *w, int *h, int *comp) {
-    return stbi_info(path, w, h, comp);
-}
-
 int kimg_info_mem(const uint8_t *data, int len, int *w, int *h, int *comp) {
     return stbi_info_from_memory(data, len, w, h, comp);
-}
-
-uint8_t *kimg_load_file(const char *path, int desired_channels, int *w, int *h, int *orig_comp) {
-    return stbi_load(path, w, h, orig_comp, desired_channels);
 }
 
 uint8_t *kimg_load_mem(const uint8_t *data, int len, int desired_channels, int *w, int *h, int *orig_comp) {
@@ -62,22 +60,6 @@ int kimg_get_int(const int *arr, int index) {
 const char *kimg_last_error(void) {
     const char *msg = stbi_failure_reason();
     return msg != NULL ? msg : "unknown image error";
-}
-
-int kimg_write_png(const char *path, int w, int h, int comp, const uint8_t *data, int stride) {
-    return stbi_write_png(path, w, h, comp, data, stride);
-}
-
-int kimg_write_jpg(const char *path, int w, int h, int comp, const uint8_t *data, int quality) {
-    return stbi_write_jpg(path, w, h, comp, data, quality);
-}
-
-int kimg_write_bmp(const char *path, int w, int h, int comp, const uint8_t *data) {
-    return stbi_write_bmp(path, w, h, comp, data);
-}
-
-int kimg_write_tga(const char *path, int w, int h, int comp, const uint8_t *data) {
-    return stbi_write_tga(path, w, h, comp, data);
 }
 
 typedef struct {

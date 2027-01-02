@@ -304,3 +304,163 @@ test "decode_gif decodes multi-frame animated GIF89a with frame delays" {
     assert((frames[0].image.get(0, 0) else image.black()) == Color.rgb(255u8, 0u8, 0u8))
     assert((frames[1].image.get(0, 0) else image.black()) == Color.rgb(0u8, 0u8, 255u8))
 }
+
+test "an image that claims to be larger than allowed is refused before anything is decoded" {
+    let small = image.filled(40, 30, Color.rgb(1u8, 2u8, 3u8)).to_png() else err {
+        assert(false, err)
+        return
+    }
+    let fits = image.decode_up_to(&small, 1200) else err {
+        assert(false, err)
+        return
+    }
+    assert(fits.width == 40)
+    let _ = image.decode_up_to(&small, 1199) else err {
+        assert(err.contains("40x30"), err)
+        image.new(0, 0)
+    }
+    // The same file, but its head says 30,000 x 8,000. The check sums of PNG don't matter for that.
+    let mut huge = small.copy()
+    huge.write_u32_be(16, 30000u32)
+    huge.write_u32_be(20, 8000u32)
+    let mut said = str("")
+    let _ = image.decode(&huge) else err {
+        said = err
+        image.new(0, 0)
+    }
+    assert(said.contains("30000x8000"), said)
+}
+
+test "a GIF with too many frames is refused" {
+    // 30,000 x 1,000 pixels, and 4 frames of 1 pixel each. All together would need 480 MB.
+    let mut gif: [u8] = []
+    gif.extend("GIF89a".bytes())
+    gif.extend(
+        &[0x30u8, 0x75u8, 0xE8u8, 0x03u8, 0x80u8, 0u8, 0u8, 0xffu8, 0u8, 0u8, 0u8, 0u8, 0xffu8],
+    )
+    for _ in 0..4 {
+        gif.extend(
+            &[0x2cu8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 1u8, 0u8, 0u8, 2u8, 2u8, 0x44u8, 1u8, 0u8],
+        )
+    }
+    gif.push(0x3b)
+    let mut said = str("")
+    let _ = image.decode_gif(&gif) else err {
+        said = err
+        []
+    }
+    assert(said.contains("4 frames"), said)
+}
+
+test "wrong fields are noticed before the C code sees them" {
+    let mut img = image.filled(10, 10, image.white())
+    img.width = 1000
+    assert(is_refused(&img))
+    img.width = -10
+    img.height = -10
+    assert(is_refused(&img))
+    img.width = 4294967306
+    img.height = 10
+    assert(is_refused(&img))
+    let wide = image.filled(70000, 1, image.white())
+    let _ = wide.to_jpeg(90) else err {
+        assert(err.contains("65535"), err)
+        []
+    }
+    let ok = image.filled(10, 10, image.white())
+    let _ = ok.resize(1000000000, 1000000000) else err {
+        assert(err.contains("too large"), err)
+        image.new(0, 0)
+    }
+    let _ = ok.crop(9223372036854775807, 0, 5, 5) else err {
+        assert(err.contains("exceeds"), err)
+        image.new(0, 0)
+    }
+}
+
+fn is_refused(img: &image.Image) -> bool {
+    let mut refused = 0
+    let _ = img.to_png() else _ {
+        refused += 1
+        []
+    }
+    let _ = img.resize(5, 5) else _ {
+        refused += 1
+        image.new(0, 0)
+    }
+    return refused == 2
+}
+
+test "drawing far outside of the image is quick, and right inside" {
+    let mut img = image.filled(20, 20, image.black())
+    let far = int.max
+    image.fill_rect(&mut img, 15, 15, far, far, image.white())
+    assert((img.get(19, 19) else image.black()) == image.white())
+    assert((img.get(14, 14) else image.white()) == image.black())
+    image.draw_line(&mut img, -far, 5, far, 5, Color.rgb(255u8, 0u8, 0u8))
+    for x in 0..20 { assert((img.get(x, 5) else image.black()) == Color.rgb(255u8, 0u8, 0u8)) }
+    image.fill_circle(&mut img, 10, 10, 1000000000, image.white())
+    assert((img.get(0, 0) else image.black()) == image.white())
+    image.fill_circle(&mut img, far, far, 5, image.black())
+    image.stroke_rect(&mut img, 2, 2, 6, 6, 100, image.black())
+    assert((img.get(4, 4) else image.white()) == image.black())
+    // Every line goes from its first to its last pixel without a gap.
+    for end in [[19, 7], [7, 19], [0, 13], [19, 0], [3, 3]] {
+        let mut page = image.filled(20, 20, image.black())
+        image.draw_line(&mut page, 3, 3, end[0], end[1], image.white())
+        assert((page.get(3, 3) else image.black()) == image.white())
+        assert((page.get(end[0], end[1]) else image.black()) == image.white(), f"{end}")
+        let mut seen = 0
+        for y in 0..20 {
+            for x in 0..20 {
+                if (page.get(x, y) else image.black()) == image.white() { seen += 1 }
+            }
+        }
+        assert(seen == (end[0] - 3).abs().max((end[1] - 3).abs()) + 1, f"{end}: {seen}")
+    }
+}
+
+test "the blur gives the same as adding up each pixel by hand" {
+    let mut img = image.new(13, 9)
+    for y in 0..9 {
+        for x in 0..13 {
+            img.set(
+                x,
+                y,
+                Color.rgba((x * 19) as u8, (y * 27) as u8, ((x * y * 7) % 256) as u8, 200u8),
+            )
+        }
+    }
+    for radius in [1, 3, 8, 50] {
+        let fast = img.box_blur(radius)
+        // Along one row first, then along the columns of that.
+        let mut across = image.new(13, 9)
+        for y in 0..9 {
+            for x in 0..13 { across.set(x, y, mean(&img, x, y, radius, true)) }
+        }
+        for y in 0..9 {
+            for x in 0..13 {
+                let want = mean(&across, x, y, radius, false)
+                assert((fast.get(x, y) else image.black()) == want, f"radius {radius} at {x}, {y}")
+            }
+        }
+    }
+}
+
+fn mean(img: &image.Image, x: int, y: int, radius: int, is_across: bool) -> Color {
+    let mut r = 0
+    let mut g = 0
+    let mut b = 0
+    let mut a = 0
+    for d in -radius..radius + 1 {
+        let px = is_across ? (x + d).clamp(0, img.width - 1) : x
+        let py = is_across ? y : (y + d).clamp(0, img.height - 1)
+        let c = img.get(px, py) else image.black()
+        r += c.r as int
+        g += c.g as int
+        b += c.b as int
+        a += c.a as int
+    }
+    let n = radius * 2 + 1
+    return Color.rgba((r / n) as u8, (g / n) as u8, (b / n) as u8, (a / n) as u8)
+}
