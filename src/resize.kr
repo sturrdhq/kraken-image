@@ -100,6 +100,9 @@ const STEPS: [f32; 257] = [
 /// So many parts has the table from light to numbers. No part has more than one of the `STEPS` in it.
 const PARTS: usize = 4096
 
+/// How many numbers of a row are added in one go: 1024 pixels.
+const STRIP: usize = 4096
+
 /// For a transparent pixel. So its colour still counts if all pixels around are transparent too.
 const ALMOST_NOTHING: f32 = 0.0000000000001f32
 
@@ -112,7 +115,8 @@ struct Weights {
     /// `count` numbers for each new pixel. Together they are 1.
     all: [f32]
 
-    fn of(old: int, new: int, filter: &Filter) -> Weights {
+    /// `in_fours` adds old pixels with the weight 0, until their number can be divided by 4.
+    fn of(old: int, new: int, filter: &Filter, in_fours: bool) -> Weights {
         let step = old as f64 / new as f64
         let wide = step.max(1.0)
         let ratio = step.min(1.0 / step)
@@ -122,7 +126,8 @@ struct Weights {
         }
         let reach = wide * reach_of(&kind, ratio)
         // At the ends of its reach, a filter is 0.
-        let count = ((2.0 * reach).ceil() as int).min(old)
+        let least = (2.0 * reach).ceil() as int
+        let count = (in_fours ? (least + 3) / 4 * 4 : least).min(old)
         let mut first: [usize] = []
         first.reserve(new as usize)
         let mut all: [f32] = []
@@ -198,10 +203,12 @@ fn cubic(x: f64, b: f64, c: f64) -> f64 {
 /// For the start of each part: the number of sRGB that belongs to it.
 fn numbers_of_parts() -> [u8; 4096] {
     let mut parts = [0u8; 4096]
-    let mut number = 0usize
-    for i in 0..PARTS {
-        while STEPS[number + 1] <= i as f32 / PARTS as f32 { number += 1 }
-        parts[i] = number as u8
+    let mut from = 0usize
+    for number in 0..256usize {
+        // The next number begins with the first part that isn't below its step.
+        let to = ((STEPS[number + 1] * PARTS as f32).ceil() as usize).min(PARTS)
+        for i in from..to { parts[i] = number as u8 }
+        from = to
     }
     return parts
 }
@@ -247,11 +254,28 @@ struct Writer {
     row: [u8]
     out: [u8]
 
+    /// Adds a row, or a part of one.
     fn add(&mut self, row: &[f32]) {
         let n = row.len().min(self.row.len()) / 4
+        // Most images are opaque, and need fewer steps.
+        if self.is_opaque && !self.is_srgb {
+            for i in 0..n * 4 { self.row[i] = to_byte(row[i]) }
+            self.out.extend(self.row[..n * 4])
+            return
+        }
+        if self.is_opaque {
+            for i in 0..n {
+                self.row[i * 4] = to_srgb(row[i * 4], &self.parts)
+                self.row[i * 4 + 1] = to_srgb(row[i * 4 + 1], &self.parts)
+                self.row[i * 4 + 2] = to_srgb(row[i * 4 + 2], &self.parts)
+                self.row[i * 4 + 3] = 255u8
+            }
+            self.out.extend(self.row[..n * 4])
+            return
+        }
         for i in 0..n {
             let a = row[i * 4 + 3]
-            let back = self.is_opaque ? 1.0f32 : a > 0.0f32 ? 1.0f32 / a : 0.0f32
+            let back = a > 0.0f32 ? 1.0f32 / a : 0.0f32
             if self.is_srgb {
                 self.row[i * 4] = to_srgb(row[i * 4] * back, &self.parts)
                 self.row[i * 4 + 1] = to_srgb(row[i * 4 + 1] * back, &self.parts)
@@ -263,40 +287,52 @@ struct Writer {
             }
             self.row[i * 4 + 3] = to_byte(a)
         }
-        self.out.extend(&self.row)
+        self.out.extend(self.row[..n * 4])
     }
 }
 
-/// Adds four rows, each as often as its weight says.
-fn add_rows(sums: &mut [f32], a: &[f32], b: &[f32], c: &[f32], d: &[f32], weights: &[f32; 4]) {
-    let n = sums.len().min(a.len()).min(b.len()).min(c.len()).min(d.len())
+/// Adds four rows, each as often as its weight says. `start` is where in `sums` they belong.
+fn add_rows(
+    sums: &mut [f32],
+    start: usize,
+    a: &[f32],
+    b: &[f32],
+    c: &[f32],
+    d: &[f32],
+    weights: &[f32; 4],
+) {
+    if start > sums.len() { return }
+    let n = (sums.len() - start).min(a.len()).min(b.len()).min(c.len()).min(d.len())
     for i in 0..n {
-        sums[i] += a[i] * weights[0] + b[i] * weights[1] + c[i] * weights[2] + d[i] * weights[3]
+        sums[start + i] += a[i] * weights[0] +
+            b[i] * weights[1] +
+            c[i] * weights[2] +
+            d[i] * weights[3]
     }
 }
 
-/// Makes a row wider or narrower.
+/// Makes a row wider or narrower. Four old pixels at a time, because then only one addition has to wait for the one before.
 fn resize_row(row: &[f32], across: &Weights, out: &mut [f32]) {
     let count = across.count
-    for i in 0..out.len() / 4 {
+    let fours = count / 4
+    for i in 0..(out.len() / 4).min(across.first.len()) {
         let first = across.first[i] * 4
         let from = row[first..first + count * 4]
         let weights = across.for_pixel(i)
-        let mut r = 0.0f32
-        let mut g = 0.0f32
-        let mut b = 0.0f32
-        let mut a = 0.0f32
-        for k in 0..weights.len() {
-            let weight = weights[k]
-            r += from[k * 4] * weight
-            g += from[k * 4 + 1] * weight
-            b += from[k * 4 + 2] * weight
-            a += from[k * 4 + 3] * weight
+        let mut sums = [0.0f32; 4]
+        for block in 0..fours.min(from.len() / 16).min(weights.len() / 4) {
+            let p = from[block * 16..block * 16 + 16]
+            let w = weights[block * 4..block * 4 + 4]
+            let mut four = [0.0f32; 4]
+            for c in 0..4usize {
+                four[c] = (p[c] * w[0] + p[4 + c] * w[1]) + (p[8 + c] * w[2] + p[12 + c] * w[3])
+            }
+            for c in 0..4usize { sums[c] += four[c] }
         }
-        out[i * 4] = r
-        out[i * 4 + 1] = g
-        out[i * 4 + 2] = b
-        out[i * 4 + 3] = a
+        for k in fours * 4..count {
+            for c in 0..4usize { sums[c] += from[k * 4 + c] * weights[k] }
+        }
+        for c in 0..4usize { out[i * 4 + c] = sums[c] }
     }
 }
 
@@ -332,12 +368,12 @@ fn resize_pixels(
     let across: Weights? = if width == old_width {
         none
     } else {
-        Weights.of(old_width, width, filter)
+        Weights.of(old_width, width, filter, true)
     }
     let down: Weights? = if height == old_height {
         none
     } else {
-        Weights.of(old_height, height, filter)
+        Weights.of(old_height, height, filter, false)
     }
 
     let old_bytes = old_width as usize * 4
@@ -376,34 +412,53 @@ fn resize_pixels(
         let mut free: [[f32]] = []
         let mut next = 0usize
         // Four old rows at a time, because that is faster than one after the other.
-        let mut four = [zeros(old_bytes), zeros(old_bytes), zeros(old_bytes), zeros(old_bytes)]
+        let most = STRIP.min(old_bytes)
+        let mut four = [zeros(most), zeros(most), zeros(most), zeros(most)]
+        let mut weights: [[f32; 4]] = []
         for block in 0..(rows + 3) / 4 {
             let from = block * 4
             let to = from + 4
-            for y in from..to.min(rows) {
-                read_row(
-                    pixels[y * old_bytes..(y + 1) * old_bytes],
-                    is_srgb,
-                    is_opaque,
-                    &mut four[y - from],
-                )
-            }
             while next < height as usize && down.first[next] < to {
                 let mut sums = free.pop() else zeros(old_bytes)
                 for x in &mut sums { *x = 0.0f32 }
                 open.push(Open(number: next, sums: sums))
                 next += 1
             }
-            for one in &mut open {
+            weights.clear()
+            for one in &open {
                 let all = down.for_pixel(one.number)
                 let first = down.first[one.number]
-                let mut weights = [0.0f32; 4]
+                let mut parts = [0.0f32; 4]
                 for k in 0..4usize {
                     if from + k >= first && from + k < first + down.count {
-                        weights[k] = all[from + k - first]
+                        parts[k] = all[from + k - first]
                     }
                 }
-                add_rows(&mut one.sums, &four[0], &four[1], &four[2], &four[3], &weights)
+                weights.push(parts)
+            }
+            // In strips, so that all four rows and all sums fit into the fastest memory of the processor.
+            for strip in 0..(old_bytes + STRIP - 1) / STRIP {
+                let start = strip * STRIP
+                let end = (start + STRIP).min(old_bytes)
+                for y in from..to.min(rows) {
+                    read_row(
+                        pixels[y * old_bytes + start..y * old_bytes + end],
+                        is_srgb,
+                        is_opaque,
+                        &mut four[y - from],
+                    )
+                }
+                for i in 0..open.len() {
+                    add_rows(
+                        &mut open[i].sums,
+                        start,
+                        &four[0],
+                        &four[1],
+                        &four[2],
+                        &four[3],
+                        &weights[i],
+                    )
+                }
             }
             while !open.is_empty() && down.first[open[0].number] + down.count <= to {
                 let done = open.remove(0) else { break }
@@ -421,6 +476,7 @@ fn resize_pixels(
 
     // The old rows that are as wide as the new ones already. Row `y` is at `y % count`.
     let mut kept: [[f32]] = []
+    let mut sums = zeros(STRIP.min(new_bytes))
     let mut next = 0usize
     for y in 0..height as usize {
         let first = down.first[y]
@@ -440,22 +496,36 @@ fn resize_pixels(
             }
             next += 1
         }
-        for x in &mut wide { *x = 0.0f32 }
         let all = down.for_pixel(y)
-        for block in 0..(down.count + 3) / 4 {
-            let k = block * 4
-            let mut weights = [0.0f32; 4]
-            for i in k..down.count.min(k + 4) { weights[i - k] = all[i] }
-            add_rows(
-                &mut wide,
-                &kept[(first + k) % down.count],
-                &kept[(first + k + 1) % down.count],
-                &kept[(first + k + 2) % down.count],
-                &kept[(first + k + 3) % down.count],
-                &weights,
-            )
+        for strip in 0..(new_bytes + STRIP - 1) / STRIP {
+            let start = strip * STRIP
+            let n = STRIP.min(new_bytes - start)
+            for i in 0..n { sums[i] = 0.0f32 }
+            for block in 0..(down.count + 3) / 4 {
+                let k = block * 4
+                let mut weights = [0.0f32; 4]
+                for i in k..down.count.min(k + 4) { weights[i - k] = all[i] }
+                add_rows(
+                    &mut sums,
+                    0,
+                    kept[(first + k) % down.count][start..start + n],
+                    kept[(first + k + 1) % down.count][start..start + n],
+                    kept[(first + k + 2) % down.count][start..start + n],
+                    kept[(first + k + 3) % down.count][start..start + n],
+                    &weights,
+                )
+            }
+            writer.add(sums[..n])
         }
-        writer.add(&wide)
     }
     return writer.out
+}
+
+test "the table from light to numbers is exact at each step" {
+    let parts = numbers_of_parts()
+    for i in 0..PARTS {
+        let light = i as f32 / PARTS as f32
+        let number = parts[i] as usize
+        assert(STEPS[number] <= light && light < STEPS[number + 1], f"{i}: {number}")
+    }
 }
