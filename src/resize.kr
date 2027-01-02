@@ -336,6 +336,20 @@ fn resize_row(row: &[f32], across: &Weights, out: &mut [f32]) {
     }
 }
 
+/// If no pixel lets anything through.
+///
+/// A function of its own, because inside of a long one, clang 18 does only one pixel at a time. That was a third of the whole time.
+fn all_opaque(pixels: &[u8]) -> bool {
+    let count = pixels.len() / 4
+    for block in 0..(count + 1023) / 1024 {
+        let part = pixels[block * 4096..(block * 1024 + 1024).min(count) * 4]
+        let mut alphas = 255u8
+        for i in 0..part.len() / 4 { alphas &= part[i * 4 + 3] }
+        if alphas != 255u8 { return false }
+    }
+    return true
+}
+
 fn zeros(count: usize) -> [f32] {
     let mut all: [f32] = []
     all.reserve(count)
@@ -362,9 +376,7 @@ fn resize_pixels(
     filter: &Filter,
     is_srgb: bool,
 ) -> [u8] {
-    let mut alphas = 255u8
-    for i in 0..pixels.len() / 4 { alphas &= pixels[i * 4 + 3] }
-    let is_opaque = alphas == 255u8
+    let is_opaque = all_opaque(pixels)
     let across: Weights? = if width == old_width {
         none
     } else {
@@ -527,5 +539,21 @@ test "the table from light to numbers is exact at each step" {
         let light = i as f32 / PARTS as f32
         let number = parts[i] as usize
         assert(STEPS[number] <= light && light < STEPS[number + 1], f"{i}: {number}")
+    }
+}
+
+test "one pixel that isn't opaque is found at each place" {
+    for count in [1usize, 2, 1023, 1024, 1025, 2048, 2049] {
+        let mut pixels: [u8] = []
+        for _ in 0..count * 4 { pixels.push(255u8) }
+        assert(all_opaque(&pixels), f"{count}")
+        // The colours don't count.
+        pixels[0] = 0u8
+        assert(all_opaque(&pixels), f"{count}")
+        for i in 0..count {
+            pixels[i * 4 + 3] = 254u8
+            assert(!all_opaque(&pixels), f"{i} of {count}")
+            pixels[i * 4 + 3] = 255u8
+        }
     }
 }
