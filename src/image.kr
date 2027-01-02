@@ -108,10 +108,7 @@ pub struct Image {
         let w = width.max(0)
         let h = height.max(0)
         let wanted = pixels_of(w, h)
-        assert(
-            wanted.is_some(),
-            f"an image of {w}x{h} is too large: at most {MOST_BYTES / 4} pixels fit",
-        )
+        assert(wanted.is_some(), too_large(w, h))
         let count = wanted else 0
         let mut data: [u8] = []
         data.reserve(count * 4)
@@ -576,7 +573,9 @@ fn pixels_of(width: int, height: int) -> usize? {
     return (width * height) as usize
 }
 
-fn too_large(width: int, height: int) -> str { return f"an image of {width}x{height} is too large" }
+fn too_large(width: int, height: int) -> str {
+    return f"an image of {width}x{height} is too large: each side can have up to {MOST_SIDE} pixels, and all of it about {MOST_BYTES / 4000000} million"
+}
 
 /// Writes the finished file in one go, so that an image that can't be encoded leaves no half file behind.
 fn write_image(path: &str, data: &[u8]) fails str {

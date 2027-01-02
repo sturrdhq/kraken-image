@@ -4648,7 +4648,10 @@ static char *stbi__png_unpack(const char *buffer, int len, stbi__uint32 needed, 
 {
    stbi__zbuf a;
    char *p = (char *) stbi__malloc(needed);
-   if (p == NULL) return stbi__errpuc("outofmem", "Out of memory");
+   if (p == NULL) {
+      stbi__err("outofmem", "Out of memory");
+      return NULL;
+   }
    a.zbuffer = (stbi_uc *) buffer;
    a.zbuffer_end = (stbi_uc *) buffer + len;
    a.zout_start   = p;
