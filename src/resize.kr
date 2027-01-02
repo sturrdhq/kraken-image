@@ -1,0 +1,461 @@
+/// Resizing in two steps, one for the height and one for the width. All sums are of light, and not of the numbers in the
+/// file, because those follow the eye: the middle between black and white would become too dark. And each colour counts only
+/// as much as its pixel can be seen, so that the colour of a transparent one doesn't shine through at an edge.
+
+/// How much light each number of sRGB means, from 0 to 1.
+const LIGHT: [f32; 256] = [
+    0.0f32, 0.000303527f32, 0.000607054f32, 0.000910581f32, 0.001214108f32, 0.001517635f32,
+    0.001821162f32, 0.0021246888f32, 0.002428216f32, 0.0027317428f32, 0.00303527f32,
+    0.0033465358f32, 0.0036765074f32, 0.004024717f32, 0.004391442f32, 0.0047769533f32,
+    0.0051815165f32, 0.0056053917f32, 0.006048833f32, 0.0065120906f32, 0.00699541f32,
+    0.007499032f32, 0.008023193f32, 0.008568126f32, 0.009134059f32, 0.009721218f32, 0.010329823f32,
+    0.010960094f32, 0.011612245f32, 0.012286488f32, 0.0129830325f32, 0.013702083f32, 0.014443844f32,
+    0.015208514f32, 0.015996294f32, 0.016807375f32, 0.017641954f32, 0.01850022f32, 0.019382361f32,
+    0.020288562f32, 0.02121901f32, 0.022173885f32, 0.023153367f32, 0.024157632f32, 0.02518686f32,
+    0.026241222f32, 0.027320892f32, 0.02842604f32, 0.029556835f32, 0.030713445f32, 0.031896032f32,
+    0.033104766f32, 0.034339808f32, 0.035601314f32, 0.03688945f32, 0.038204372f32, 0.039546236f32,
+    0.0409152f32, 0.04231141f32, 0.04373503f32, 0.045186203f32, 0.046665087f32, 0.048171826f32,
+    0.049706567f32, 0.051269457f32, 0.052860647f32, 0.054480277f32, 0.05612849f32, 0.05780543f32,
+    0.059511237f32, 0.061246052f32, 0.063010015f32, 0.064803265f32, 0.06662594f32, 0.06847817f32,
+    0.070360094f32, 0.07227185f32, 0.07421357f32, 0.07618538f32, 0.07818742f32, 0.08021982f32,
+    0.08228271f32, 0.08437621f32, 0.08650046f32, 0.08865558f32, 0.09084171f32, 0.093058966f32,
+    0.09530747f32, 0.09758735f32, 0.099898726f32, 0.10224173f32, 0.104616486f32, 0.107023105f32,
+    0.10946171f32, 0.11193243f32, 0.114435375f32, 0.116970666f32, 0.11953843f32, 0.122138776f32,
+    0.12477182f32, 0.12743768f32, 0.13013647f32, 0.13286832f32, 0.13563333f32, 0.13843161f32,
+    0.14126329f32, 0.14412847f32, 0.14702727f32, 0.14995979f32, 0.15292615f32, 0.15592647f32,
+    0.15896083f32, 0.16202937f32, 0.1651322f32, 0.1682694f32, 0.17144111f32, 0.1746474f32,
+    0.17788842f32, 0.18116425f32, 0.18447499f32, 0.18782078f32, 0.19120169f32, 0.19461784f32,
+    0.19806932f32, 0.20155625f32, 0.20507874f32, 0.20863687f32, 0.21223076f32, 0.2158605f32,
+    0.2195262f32, 0.22322796f32, 0.22696587f32, 0.23074006f32, 0.23455058f32, 0.23839757f32,
+    0.24228112f32, 0.24620132f32, 0.25015828f32, 0.2541521f32, 0.25818285f32, 0.26225066f32,
+    0.2663556f32, 0.2704978f32, 0.2746773f32, 0.27889428f32, 0.28314874f32, 0.28744084f32,
+    0.29177064f32, 0.29613826f32, 0.30054379f32, 0.3049873f32, 0.30946892f32, 0.31398872f32,
+    0.31854677f32, 0.3231432f32, 0.3277781f32, 0.33245152f32, 0.33716363f32, 0.34191442f32,
+    0.34670407f32, 0.3515326f32, 0.35640013f32, 0.3613068f32, 0.3662526f32, 0.3712377f32,
+    0.37626213f32, 0.38132602f32, 0.38642943f32, 0.39157248f32, 0.39675522f32, 0.40197778f32,
+    0.4072402f32, 0.4125426f32, 0.41788507f32, 0.42326766f32, 0.4286905f32, 0.43415365f32,
+    0.43965718f32, 0.4452012f32, 0.4507858f32, 0.45641103f32, 0.462077f32, 0.4677838f32,
+    0.47353148f32, 0.47932017f32, 0.48514995f32, 0.49102086f32, 0.49693298f32, 0.5028865f32,
+    0.50888133f32, 0.5149177f32, 0.52099556f32, 0.5271151f32, 0.5332764f32, 0.5394795f32,
+    0.54572445f32, 0.55201143f32, 0.5583404f32, 0.5647115f32, 0.57112485f32, 0.57758045f32,
+    0.58407843f32, 0.59061885f32, 0.59720176f32, 0.60382736f32, 0.61049557f32, 0.6172066f32,
+    0.6239604f32, 0.63075715f32, 0.63759685f32, 0.6444797f32, 0.65140563f32, 0.65837485f32,
+    0.6653873f32, 0.67244315f32, 0.6795425f32, 0.6866853f32, 0.69387174f32, 0.7011019f32,
+    0.70837575f32, 0.7156935f32, 0.7230551f32, 0.73046076f32, 0.7379104f32, 0.7454042f32,
+    0.7529422f32, 0.7605245f32, 0.76815116f32, 0.7758222f32, 0.7835378f32, 0.7912979f32,
+    0.7991027f32, 0.80695224f32, 0.8148466f32, 0.82278574f32, 0.8307699f32, 0.838799f32,
+    0.8468732f32, 0.8549926f32, 0.8631572f32, 0.8713671f32, 0.8796224f32, 0.8879231f32,
+    0.8962694f32, 0.9046612f32, 0.91309863f32, 0.92158186f32, 0.9301109f32, 0.9386857f32,
+    0.9473065f32, 0.9559733f32, 0.9646863f32, 0.9734453f32, 0.9822506f32, 0.9911021f32, 1.0f32,
+]
+
+/// From how much light on a number of sRGB is the next one.
+const STEPS: [f32; 257] = [
+    0.0f32, 0.0001517635f32, 0.0004552905f32, 0.0007588175f32, 0.0010623444f32, 0.0013658714f32,
+    0.0016693984f32, 0.0019729254f32, 0.0022764525f32, 0.0025799794f32, 0.0028835062f32,
+    0.0031883009f32, 0.0035092593f32, 0.003848315f32, 0.004205748f32, 0.004581833f32,
+    0.0049768374f32, 0.005391024f32, 0.0058246506f32, 0.0062779696f32, 0.0067512277f32,
+    0.0072446684f32, 0.0077585303f32, 0.0082930485f32, 0.008848453f32, 0.0094249705f32,
+    0.010022826f32, 0.010642237f32, 0.011283421f32, 0.0119465925f32, 0.01263196f32, 0.013339732f32,
+    0.014070112f32, 0.014823303f32, 0.015599503f32, 0.01639891f32, 0.017221715f32, 0.018068114f32,
+    0.018938294f32, 0.019832443f32, 0.020750744f32, 0.021693382f32, 0.022660539f32, 0.02365239f32,
+    0.024669115f32, 0.025710888f32, 0.026777882f32, 0.02787027f32, 0.02898822f32, 0.030131903f32,
+    0.03130148f32, 0.032497123f32, 0.03371899f32, 0.034967244f32, 0.036242045f32, 0.037543554f32,
+    0.038871925f32, 0.04022732f32, 0.041609887f32, 0.043019786f32, 0.044457164f32, 0.04592217f32,
+    0.047414962f32, 0.048935685f32, 0.050484486f32, 0.052061506f32, 0.053666897f32, 0.055300802f32,
+    0.05696336f32, 0.058654718f32, 0.060375012f32, 0.062124383f32, 0.063902974f32, 0.06571092f32,
+    0.06754835f32, 0.06941541f32, 0.071312234f32, 0.073238954f32, 0.07519571f32, 0.07718261f32,
+    0.07919982f32, 0.08124744f32, 0.083325624f32, 0.08543449f32, 0.087574154f32, 0.08974477f32,
+    0.09194644f32, 0.0941793f32, 0.096443474f32, 0.098739095f32, 0.10106627f32, 0.10342513f32,
+    0.105815805f32, 0.1082384f32, 0.110693045f32, 0.11317986f32, 0.11569897f32, 0.11825048f32,
+    0.12083452f32, 0.1234512f32, 0.12610064f32, 0.12878296f32, 0.13149826f32, 0.13424668f32,
+    0.1370283f32, 0.13984327f32, 0.14269169f32, 0.14557366f32, 0.14848931f32, 0.15143873f32,
+    0.15442206f32, 0.15743938f32, 0.16049083f32, 0.1635765f32, 0.16669649f32, 0.16985093f32,
+    0.17303991f32, 0.17626357f32, 0.17952198f32, 0.18281525f32, 0.1861435f32, 0.18950683f32,
+    0.19290535f32, 0.19633915f32, 0.19980834f32, 0.20331304f32, 0.20685335f32, 0.21042934f32,
+    0.21404114f32, 0.21768884f32, 0.22137256f32, 0.2250924f32, 0.22884843f32, 0.23264076f32,
+    0.2364695f32, 0.24033478f32, 0.24423663f32, 0.2481752f32, 0.25215057f32, 0.25616285f32,
+    0.26021212f32, 0.26429847f32, 0.26842204f32, 0.2725829f32, 0.2767811f32, 0.2810168f32,
+    0.2852901f32, 0.28960103f32, 0.29394972f32, 0.2983363f32, 0.3027608f32, 0.30722335f32,
+    0.31172404f32, 0.31626296f32, 0.32084018f32, 0.32545584f32, 0.33010998f32, 0.33480275f32,
+    0.33953416f32, 0.34430438f32, 0.34911346f32, 0.3539615f32, 0.35884857f32, 0.36377478f32,
+    0.36874023f32, 0.37374496f32, 0.37878913f32, 0.38387278f32, 0.388996f32, 0.3941589f32,
+    0.39936152f32, 0.40460402f32, 0.40988642f32, 0.41520882f32, 0.42057136f32, 0.42597404f32,
+    0.43141702f32, 0.43690035f32, 0.44242412f32, 0.44798842f32, 0.4535933f32, 0.45923892f32,
+    0.4649253f32, 0.47065252f32, 0.4764207f32, 0.48222992f32, 0.48808023f32, 0.49397177f32,
+    0.49990454f32, 0.5058787f32, 0.5118943f32, 0.5179514f32, 0.5240501f32, 0.5301905f32,
+    0.5363727f32, 0.54259676f32, 0.5488627f32, 0.55517066f32, 0.5615207f32, 0.5679129f32,
+    0.5743473f32, 0.58082414f32, 0.58734334f32, 0.593905f32, 0.6005092f32, 0.6071561f32,
+    0.6138457f32, 0.6205781f32, 0.62735337f32, 0.6341716f32, 0.6410329f32, 0.64793724f32,
+    0.6548848f32, 0.66187567f32, 0.6689098f32, 0.67598736f32, 0.68310845f32, 0.6902731f32,
+    0.69748133f32, 0.7047334f32, 0.71202916f32, 0.7193688f32, 0.72675246f32, 0.73418003f32,
+    0.7416518f32, 0.7491677f32, 0.7567278f32, 0.7643323f32, 0.7719811f32, 0.7796744f32,
+    0.7874123f32, 0.79519475f32, 0.8030219f32, 0.81089383f32, 0.8188105f32, 0.8267722f32,
+    0.8347788f32, 0.8428305f32, 0.8509273f32, 0.8590692f32, 0.8672565f32, 0.87548906f32,
+    0.88376707f32, 0.89209056f32, 0.9004596f32, 0.9088742f32, 0.91733456f32, 0.9258406f32,
+    0.9343926f32, 0.94299036f32, 0.95163417f32, 0.96032405f32, 0.96906f32, 0.97784215f32,
+    0.98667055f32, 0.99554527f32, 2.0f32,
+]
+
+/// So many parts has the table from light to numbers. No part has more than one of the `STEPS` in it.
+const PARTS: usize = 4096
+
+/// For a transparent pixel. So its colour still counts if all pixels around are transparent too.
+const ALMOST_NOTHING: f32 = 0.0000000000001f32
+
+/// Which old pixels go into each new one, along one side of the image.
+struct Weights {
+    /// The first old pixel for each new one.
+    first: [usize]
+    /// How many follow each other.
+    count: usize
+    /// `count` numbers for each new pixel. Together they are 1.
+    all: [f32]
+
+    fn of(old: int, new: int, filter: &Filter) -> Weights {
+        let step = old as f64 / new as f64
+        let wide = step.max(1.0)
+        let ratio = step.min(1.0 / step)
+        let kind = when filter {
+            Auto { new > old ? Filter.CatmullRom : Filter.Mitchell }
+            _ { filter.copy() }
+        }
+        let reach = wide * reach_of(&kind, ratio)
+        // At the ends of its reach, a filter is 0.
+        let count = ((2.0 * reach).ceil() as int).min(old)
+        let mut first: [usize] = []
+        first.reserve(new as usize)
+        let mut all: [f32] = []
+        all.reserve((new * count) as usize)
+        let mut one: [f64] = []
+        for _ in 0..count { one.push(0.0) }
+        for i in 0..new {
+            let middle = (i as f64 + 0.5) * step - 0.5
+            let low = (middle - reach).floor() as int + 1
+            let high = (middle + reach).ceil() as int - 1
+            let start = low.clamp(0, old - count)
+            for x in &mut one { *x = 0.0 }
+            let mut sum = 0.0
+            for from in low..=high {
+                let weight = height_of(&kind, (middle - from as f64) / wide, ratio)
+                // Outside of the image, the last pixel goes on.
+                one[(from.clamp(0, old - 1) - start).clamp(0, count - 1) as usize] += weight
+                sum += weight
+            }
+            for x in &one { all.push((x / sum) as f32) }
+            first.push(start as usize)
+        }
+        return Weights(first: first, count: count as usize, all: all)
+    }
+
+    fn for_pixel(&self, i: usize) -> &[f32] from self {
+        return self.all[i * self.count..(i + 1) * self.count]
+    }
+}
+
+/// How far a filter reaches to each side.
+fn reach_of(filter: &Filter, ratio: f64) -> f64 {
+    return when filter {
+        Box { 0.5 + ratio / 2.0 }
+        Triangle { 1.0 }
+        _ { 2.0 }
+    }
+}
+
+/// The height of the filter at `x`.
+fn height_of(filter: &Filter, x: f64, ratio: f64) -> f64 {
+    let x = x.abs()
+    return when filter {
+        // So much of the old pixel lies inside of the new one.
+        Box { ((0.5 + ratio / 2.0 - x) / ratio).clamp(0.0, 1.0) }
+        Triangle { (1.0 - x).max(0.0) }
+        CubicBSpline { cubic(x, 1.0, 0.0) }
+        Mitchell { cubic(x, 1.0 / 3.0, 1.0 / 3.0) }
+        _ { cubic(x, 0.0, 0.5) }
+    }
+}
+
+/// The cubic filters of Mitchell and Netravali, which differ only in `b` and `c`.
+fn cubic(x: f64, b: f64, c: f64) -> f64 {
+    if x < 1.0 {
+        return ((12.0 - 9.0 * b - 6.0 * c) * x * x * x +
+            (-18.0 + 12.0 * b + 6.0 * c) * x * x +
+            6.0 -
+            2.0 * b) /
+            6.0
+    }
+    if x < 2.0 {
+        return ((-b - 6.0 * c) * x * x * x +
+            (6.0 * b + 30.0 * c) * x * x +
+            (-12.0 * b - 48.0 * c) * x +
+            8.0 * b +
+            24.0 * c) /
+            6.0
+    }
+    return 0.0
+}
+
+/// For the start of each part: the number of sRGB that belongs to it.
+fn numbers_of_parts() -> [u8; 4096] {
+    let mut parts = [0u8; 4096]
+    let mut number = 0usize
+    for i in 0..PARTS {
+        while STEPS[number + 1] <= i as f32 / PARTS as f32 { number += 1 }
+        parts[i] = number as u8
+    }
+    return parts
+}
+
+/// Light from 0 to 1 becomes a number of sRGB again. What is outside goes to the nearest end.
+fn to_srgb(light: f32, parts: &[u8; 4096]) -> u8 {
+    let light = light.max(0.0f32).min(0.9999999f32)
+    let number = parts[((light * PARTS as f32) as u32 % PARTS as u32) as usize]
+    return number + (light >= STEPS[number as usize + 1]) as u8
+}
+
+fn to_byte(part: f32) -> u8 { return (part.max(0.0f32).min(1.0f32) * 255.0f32 + 0.5f32) as u8 }
+
+/// Reads a row of the image as light. If the image has transparent pixels, each colour is multiplied with its alpha.
+fn read_row(bytes: &[u8], is_srgb: bool, is_opaque: bool, out: &mut [f32]) {
+    let n = bytes.len().min(out.len()) / 4
+    if is_srgb {
+        for i in 0..n {
+            out[i * 4] = LIGHT[bytes[i * 4] as usize]
+            out[i * 4 + 1] = LIGHT[bytes[i * 4 + 1] as usize]
+            out[i * 4 + 2] = LIGHT[bytes[i * 4 + 2] as usize]
+            out[i * 4 + 3] = bytes[i * 4 + 3] as f32 / 255.0f32
+        }
+    } else {
+        for i in 0..n * 4 { out[i] = bytes[i] as f32 / 255.0f32 }
+    }
+    if is_opaque { return }
+    for i in 0..n {
+        let a = out[i * 4 + 3] + ALMOST_NOTHING
+        out[i * 4] *= a
+        out[i * 4 + 1] *= a
+        out[i * 4 + 2] *= a
+        out[i * 4 + 3] = a
+    }
+}
+
+/// How a finished row gets into the new image.
+struct Writer {
+    is_srgb: bool
+    is_opaque: bool
+    parts: [u8; 4096]
+    /// As long as a row, so that it isn't made for each one.
+    row: [u8]
+    out: [u8]
+
+    fn add(&mut self, row: &[f32]) {
+        let n = row.len().min(self.row.len()) / 4
+        for i in 0..n {
+            let a = row[i * 4 + 3]
+            let back = self.is_opaque ? 1.0f32 : a > 0.0f32 ? 1.0f32 / a : 0.0f32
+            if self.is_srgb {
+                self.row[i * 4] = to_srgb(row[i * 4] * back, &self.parts)
+                self.row[i * 4 + 1] = to_srgb(row[i * 4 + 1] * back, &self.parts)
+                self.row[i * 4 + 2] = to_srgb(row[i * 4 + 2] * back, &self.parts)
+            } else {
+                self.row[i * 4] = to_byte(row[i * 4] * back)
+                self.row[i * 4 + 1] = to_byte(row[i * 4 + 1] * back)
+                self.row[i * 4 + 2] = to_byte(row[i * 4 + 2] * back)
+            }
+            self.row[i * 4 + 3] = to_byte(a)
+        }
+        self.out.extend(&self.row)
+    }
+}
+
+/// Adds four rows, each as often as its weight says.
+fn add_rows(sums: &mut [f32], a: &[f32], b: &[f32], c: &[f32], d: &[f32], weights: &[f32; 4]) {
+    let n = sums.len().min(a.len()).min(b.len()).min(c.len()).min(d.len())
+    for i in 0..n {
+        sums[i] += a[i] * weights[0] + b[i] * weights[1] + c[i] * weights[2] + d[i] * weights[3]
+    }
+}
+
+/// Makes a row wider or narrower.
+fn resize_row(row: &[f32], across: &Weights, out: &mut [f32]) {
+    let count = across.count
+    for i in 0..out.len() / 4 {
+        let first = across.first[i] * 4
+        let from = row[first..first + count * 4]
+        let weights = across.for_pixel(i)
+        let mut r = 0.0f32
+        let mut g = 0.0f32
+        let mut b = 0.0f32
+        let mut a = 0.0f32
+        for k in 0..weights.len() {
+            let weight = weights[k]
+            r += from[k * 4] * weight
+            g += from[k * 4 + 1] * weight
+            b += from[k * 4 + 2] * weight
+            a += from[k * 4 + 3] * weight
+        }
+        out[i * 4] = r
+        out[i * 4 + 1] = g
+        out[i * 4 + 2] = b
+        out[i * 4 + 3] = a
+    }
+}
+
+fn zeros(count: usize) -> [f32] {
+    let mut all: [f32] = []
+    all.reserve(count)
+    for _ in 0..count { all.push(0.0f32) }
+    return all
+}
+
+/// A new row whose old rows haven't all been added.
+struct Open {
+    number: usize
+    sums: [f32]
+}
+
+/// Resizes RGBA pixels. All sizes are at least 1, and `pixels` has as many bytes as its size says.
+///
+/// It only keeps the few rows in memory that it still needs. To make an image less high, it reads each old row once and adds
+/// it to the new ones that it belongs to. Otherwise, it makes the old rows as wide as the new ones, and then mixes those.
+fn resize_pixels(
+    pixels: &[u8],
+    old_width: int,
+    old_height: int,
+    width: int,
+    height: int,
+    filter: &Filter,
+    is_srgb: bool,
+) -> [u8] {
+    let mut alphas = 255u8
+    for i in 0..pixels.len() / 4 { alphas &= pixels[i * 4 + 3] }
+    let is_opaque = alphas == 255u8
+    let across: Weights? = if width == old_width {
+        none
+    } else {
+        Weights.of(old_width, width, filter)
+    }
+    let down: Weights? = if height == old_height {
+        none
+    } else {
+        Weights.of(old_height, height, filter)
+    }
+
+    let old_bytes = old_width as usize * 4
+    let new_bytes = width as usize * 4
+    let mut read = zeros(old_bytes)
+    let mut wide = zeros(new_bytes)
+    let mut row: [u8] = []
+    row.reserve(new_bytes)
+    for _ in 0..new_bytes { row.push(0u8) }
+    let mut out: [u8] = []
+    out.reserve(new_bytes * height as usize)
+    let mut writer = Writer(
+        is_srgb: is_srgb,
+        is_opaque: is_opaque,
+        parts: numbers_of_parts(),
+        row: row,
+        out: out,
+    )
+    let rows = old_height as usize
+
+    let down = down else {
+        for y in 0..rows {
+            read_row(pixels[y * old_bytes..(y + 1) * old_bytes], is_srgb, is_opaque, &mut read)
+            if let across = &across {
+                resize_row(&read, across, &mut wide)
+                writer.add(&wide)
+            } else {
+                writer.add(&read)
+            }
+        }
+        return writer.out
+    }
+
+    if height < old_height {
+        let mut open: [Open] = []
+        let mut free: [[f32]] = []
+        let mut next = 0usize
+        // Four old rows at a time, because that is faster than one after the other.
+        let mut four = [zeros(old_bytes), zeros(old_bytes), zeros(old_bytes), zeros(old_bytes)]
+        for block in 0..(rows + 3) / 4 {
+            let from = block * 4
+            let to = from + 4
+            for y in from..to.min(rows) {
+                read_row(
+                    pixels[y * old_bytes..(y + 1) * old_bytes],
+                    is_srgb,
+                    is_opaque,
+                    &mut four[y - from],
+                )
+            }
+            while next < height as usize && down.first[next] < to {
+                let mut sums = free.pop() else zeros(old_bytes)
+                for x in &mut sums { *x = 0.0f32 }
+                open.push(Open(number: next, sums: sums))
+                next += 1
+            }
+            for one in &mut open {
+                let all = down.for_pixel(one.number)
+                let first = down.first[one.number]
+                let mut weights = [0.0f32; 4]
+                for k in 0..4usize {
+                    if from + k >= first && from + k < first + down.count {
+                        weights[k] = all[from + k - first]
+                    }
+                }
+                add_rows(&mut one.sums, &four[0], &four[1], &four[2], &four[3], &weights)
+            }
+            while !open.is_empty() && down.first[open[0].number] + down.count <= to {
+                let done = open.remove(0) else { break }
+                if let across = &across {
+                    resize_row(&done.sums, across, &mut wide)
+                    writer.add(&wide)
+                } else {
+                    writer.add(&done.sums)
+                }
+                free.push(done.sums)
+            }
+        }
+        return writer.out
+    }
+
+    // The old rows that are as wide as the new ones already. Row `y` is at `y % count`.
+    let mut kept: [[f32]] = []
+    let mut next = 0usize
+    for y in 0..height as usize {
+        let first = down.first[y]
+        while next < first + down.count {
+            read_row(
+                pixels[next * old_bytes..(next + 1) * old_bytes],
+                is_srgb,
+                is_opaque,
+                &mut read,
+            )
+            if kept.len() < down.count { kept.push(zeros(new_bytes)) }
+            let place = &mut kept[next % down.count]
+            if let across = &across {
+                resize_row(&read, across, place)
+            } else {
+                for i in 0..new_bytes { place[i] = read[i] }
+            }
+            next += 1
+        }
+        for x in &mut wide { *x = 0.0f32 }
+        let all = down.for_pixel(y)
+        for block in 0..(down.count + 3) / 4 {
+            let k = block * 4
+            let mut weights = [0.0f32; 4]
+            for i in k..down.count.min(k + 4) { weights[i - k] = all[i] }
+            add_rows(
+                &mut wide,
+                &kept[(first + k) % down.count],
+                &kept[(first + k + 1) % down.count],
+                &kept[(first + k + 2) % down.count],
+                &kept[(first + k + 3) % down.count],
+                &weights,
+            )
+        }
+        writer.add(&wide)
+    }
+    return writer.out
+}

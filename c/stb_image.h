@@ -3487,6 +3487,7 @@ static int stbi__decode_jpeg_image(stbi__jpeg *j)
 {
    int m;
    int got_data = 0;
+   int scans = 0; // Kraken: a real image has about ten, and each one goes through the whole image
    for (m = 0; m < 4; m++) {
       j->img_comp[m].raw_data = NULL;
       j->img_comp[m].raw_coeff = NULL;
@@ -3497,6 +3498,7 @@ static int stbi__decode_jpeg_image(stbi__jpeg *j)
    while (!stbi__EOI(m)) {
       if (stbi__SOS(m)) {
          got_data = 1;
+         if (++scans > 100) return stbi__err("too many scans", "Corrupt JPEG");
          if (!stbi__process_scan_header(j)) return 0;
          if (!stbi__parse_entropy_coded_data(j)) return 0;
          if (j->marker == STBI__MARKER_none ) {
@@ -4264,6 +4266,8 @@ typedef struct
    char *zout_start;
    char *zout_end;
    int   z_expandable;
+   unsigned int z_most; // Kraken: no more bytes than this are unpacked
+   int   z_is_full;
 
    stbi__zhuffman z_length, z_distance;
 } stbi__zbuf;
@@ -4359,10 +4363,12 @@ static int stbi__zexpand(stbi__zbuf *z, char *zout, int n)  // need to make room
    limit = old_limit = (unsigned) (z->zout_end - z->zout_start);
    if (limit == 0) limit = 1;
    if (UINT_MAX - cur < (unsigned) n) return stbi__err("outofmem", "Out of memory");
+   if (cur + n > z->z_most) { z->z_is_full = 1; return 0; }
    while (cur + n > limit) {
       if(limit > UINT_MAX / 2) return stbi__err("outofmem", "Out of memory");
       limit *= 2;
    }
+   if (limit > z->z_most) limit = z->z_most;
    q = (char *) STBI_REALLOC_SIZED(z->zout_start, old_limit, limit);
    STBI_NOTUSED(old_limit);
    if (q == NULL) return stbi__err("outofmem", "Out of memory");
@@ -4593,6 +4599,8 @@ static int stbi__do_zlib(stbi__zbuf *a, char *obuf, int olen, int exp, int parse
    a->zout       = obuf;
    a->zout_end   = obuf + olen;
    a->z_expandable = exp;
+   a->z_most       = UINT_MAX;
+   a->z_is_full    = 0;
 
    return stbi__parse_zlib(a, parse_header);
 }
@@ -4632,6 +4640,29 @@ STBIDEF char *stbi_zlib_decode_malloc_guesssize_headerflag(const char *buffer, i
       STBI_FREE(a.zout_start);
       return NULL;
    }
+}
+
+// Kraken: for a PNG whose pixels need `needed` bytes. A small file can unpack to gigabytes, so it ends soon after that many. What
+// comes behind them is ignored, as before, because such files exist. 65536 is more than any single step adds.
+static char *stbi__png_unpack(const char *buffer, int len, stbi__uint32 needed, int *outlen, int parse_header)
+{
+   stbi__zbuf a;
+   char *p = (char *) stbi__malloc(needed);
+   if (p == NULL) return stbi__errpuc("outofmem", "Out of memory");
+   a.zbuffer = (stbi_uc *) buffer;
+   a.zbuffer_end = (stbi_uc *) buffer + len;
+   a.zout_start   = p;
+   a.zout         = p;
+   a.zout_end     = p + needed;
+   a.z_expandable = 1;
+   a.z_most       = needed > UINT_MAX - 65536 ? UINT_MAX : needed + 65536;
+   a.z_is_full    = 0;
+   if (stbi__parse_zlib(&a, parse_header) || a.z_is_full) {
+      *outlen = (int) (a.zout - a.zout_start);
+      return a.zout_start;
+   }
+   STBI_FREE(a.zout_start);
+   return NULL;
 }
 
 STBIDEF int stbi_zlib_decode_buffer(char *obuffer, int olen, char const *ibuffer, int ilen)
@@ -5290,7 +5321,9 @@ static int stbi__parse_png_file(stbi__png *z, int scan, int req_comp)
             // initial guess for decoded data size to avoid unnecessary reallocs
             bpl = (s->img_x * z->depth + 7) / 8; // bytes per line, per component
             raw_len = bpl * s->img_y * s->img_n /* pixels */ + s->img_y /* filter mode per row */;
-            z->expanded = (stbi_uc *) stbi_zlib_decode_malloc_guesssize_headerflag((char *) z->idata, ioff, raw_len, (int *) &raw_len, !z->is_iphone);
+            // Kraken: an interlaced image has up to twice as many rows, each with a byte for its filter and up to one that isn't full
+            if (interlace) raw_len += 4 * s->img_y + 14;
+            z->expanded = (stbi_uc *) stbi__png_unpack((char *) z->idata, ioff, raw_len, (int *) &raw_len, !z->is_iphone);
             if (z->expanded == NULL) return 0; // zlib should set error
             STBI_FREE(z->idata); z->idata = NULL;
             if ((req_comp == s->img_n+1 && req_comp != 3 && !pal_img_n) || has_trans)
@@ -6693,8 +6726,9 @@ static stbi_uc *stbi__gif_load_next(stbi__context *s, stbi__gif *g, int *comp, i
                   if ((g->eflags & 0x01) == 0)
                      g->transparent = -1;
                } else {
+                  // Kraken: the blocks after this one belong to it too
                   stbi__skip(s, len);
-                  break;
+                  if (len == 0) break;
                }
             }
             while ((len = stbi__get8(s)) != 0) {
@@ -6717,6 +6751,9 @@ typedef struct stbi__gif_frame_hdr {
    int delay;
    // pixel data follows after hdr in same allocation
 } stbi__gif_frame_hdr;
+
+// Kraken: how many frames a GIF can have. All of them are in memory at the same time.
+static STBI_THREAD_LOCAL int kimg_most_frames = INT_MAX;
 
 static void *stbi__load_gif_main(stbi__context *s, int **delays, int *x, int *y, int *z, int *comp, int req_comp)
 {
@@ -6754,6 +6791,10 @@ static void *stbi__load_gif_main(stbi__context *s, int **delays, int *x, int *y,
       }
       if (pixels == (stbi_uc*)s) // end of animated gif marker
          break;
+      if (layers >= kimg_most_frames) {
+         ok = stbi__err("toobig", "Too many frames in the GIF");
+         break;
+      }
 
       *x = g->w;
       *y = g->h;

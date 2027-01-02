@@ -1,4 +1,5 @@
 import "image"
+import "std/compress"
 import { Color, Filter } from "image"
 import "std/fs"
 import "std/path"
@@ -463,4 +464,126 @@ fn mean(img: &image.Image, x: int, y: int, radius: int, is_across: bool) -> Colo
     }
     let n = radius * 2 + 1
     return Color.rgba((r / n) as u8, (g / n) as u8, (b / n) as u8, (a / n) as u8)
+}
+
+fn resized(img: &image.Image, width: int, height: int, filter: Filter) -> image.Image {
+    return img.resize_with(width, height, filter, true) else err {
+        assert(false, f"{width}x{height}: {err}")
+        image.new(0, 0)
+    }
+}
+
+test "every pair of sizes works with every filter, and one colour stays one colour" {
+    let color = Color(r: 200u8, g: 100u8, b: 3u8, a: 130u8)
+    let filters = [
+        Filter.Box,
+        Filter.Triangle,
+        Filter.CubicBSpline,
+        Filter.CatmullRom,
+        Filter.Mitchell,
+    ]
+    for old in 1..30 {
+        let img = image.filled(old, 30 - old, color.copy())
+        for new in 1..30 {
+            for filter in &filters {
+                let out = resized(&img, new, old, filter.copy())
+                assert(out.width == new && out.height == old)
+                assert(out.data.len() as int == new * old * 4)
+                for i in 0..out.data.len() {
+                    let want = [200, 100, 3, 130][i % 4]
+                    assert((out.data[i] as int - want).abs() <= 1, f"{old} {new}: {out.data[i]}")
+                }
+            }
+        }
+    }
+    // These sizes ended the program in the version before.
+    for size in &[[1024, 800], [1080, 750], [512, 400], [256, 180], [7, 5]] {
+        let out = resized(&image.filled(size[0], 2, color.copy()), size[1], 2, Filter.Triangle)
+        assert(out.width == size[1])
+    }
+}
+
+test "very long and very flat images can be resized" {
+    for size in &[
+        [8000, 500, 8000, 1],
+        [1, 300000, 300000, 1],
+        [300000, 1, 1, 300000],
+        [1, 1, 900, 900],
+    ] {
+        let out = resized(
+            &image.filled(size[0], size[1], image.rgb(9u8, 99u8, 199u8)),
+            size[2],
+            size[3],
+            Filter.Auto,
+        )
+        assert(out.width == size[2] && out.height == size[3])
+        assert(
+            (out.get(size[2] / 2, size[3] / 2) else image.black()) == image.rgb(9u8, 99u8, 199u8),
+        )
+    }
+}
+
+test "resizing mixes light, keeps a side that doesn't change, and hides colours that nobody sees" {
+    let mut img = image.filled(2, 3, image.black())
+    for y in 0..3 { img.set(1, y, image.white()) }
+    img.set(0, 1, image.rgb(50u8, 60u8, 70u8))
+    // Half of the light of white is 188, and not 128.
+    let half = resized(&img, 1, 3, Filter.Box)
+    assert((half.get(0, 0) else image.black()).r == 188u8)
+    // The rows don't change, so none of them has anything of the one above.
+    assert((half.get(0, 1) else image.black()).r > 188u8)
+    assert(half.get(0, 0) == half.get(0, 2))
+    let plain = img.resize_with(1, 3, Filter.Box, false) else err {
+        assert(false, err)
+        return
+    }
+    assert((plain.get(0, 0) else image.black()).r == 128u8)
+    assert(resized(&img, 2, 3, Filter.Mitchell).data == img.data)
+
+    let mut edge = image.filled(2, 1, Color(r: 255u8, g: 0u8, b: 0u8, a: 0u8))
+    edge.set(1, 0, image.rgb(0u8, 0u8, 255u8))
+    let mixed = resized(&edge, 1, 1, Filter.Box).get(0, 0) else image.black()
+    assert(mixed == Color(r: 0u8, g: 0u8, b: 255u8, a: 128u8), f"{mixed}")
+}
+
+test "a small PNG doesn't unpack to more than its pixels" {
+    let mut png = image.filled(1, 1, image.rgb(1u8, 2u8, 3u8)).to_png() else err {
+        assert(false, err)
+        return
+    }
+    // The same image, but behind its pixels are 50 million bytes more.
+    let mut pixels: [u8] = [0u8, 1u8, 2u8, 3u8, 255u8]
+    let nothing = [0u8; 50000]
+    for _ in 0..1000 { pixels.extend(&nothing) }
+    let packed = compress.zlib(&pixels)
+    png.truncate(33)
+    let mut part = [0u8; 4]
+    part.write_u32_be(0, packed.len() as u32)
+    png.extend(&part)
+    png.extend("IDAT".bytes())
+    png.extend(&packed)
+    png.extend(&[0u8, 0u8, 0u8, 0u8])
+    png.extend(&[0u8, 0u8, 0u8, 0u8])
+    png.extend("IEND".bytes())
+    png.extend(&[0u8, 0u8, 0u8, 0u8])
+    let img = image.decode_up_to(&png, 1) else err {
+        assert(false, err)
+        return
+    }
+    assert((img.get(0, 0) else image.black()) == image.rgb(1u8, 2u8, 3u8))
+}
+
+test "a GIF can't hide its frames behind a block of another length" {
+    let mut gif: [u8] = []
+    gif.extend("GIF89a".bytes())
+    gif.extend(
+        &[0x20u8, 0x4eu8, 0x20u8, 0x4eu8, 0x80u8, 0u8, 0u8, 0xffu8, 0u8, 0u8, 0u8, 0u8, 0xffu8],
+    )
+    let frame = [0x2cu8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 1u8, 0u8, 0u8, 2u8, 2u8, 0x44u8, 1u8, 0u8]
+    gif.extend(&frame)
+    gif.extend(&[0x21u8, 0xf9u8, 5u8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8])
+    for _ in 0..20 { gif.extend(&frame) }
+    gif.push(0x3b)
+    let all = image.decode_gif(&gif) else _ { return }
+    assert(false, f"{all.len()} frames of 20000x20000")
 }

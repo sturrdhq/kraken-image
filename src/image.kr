@@ -14,6 +14,7 @@ extern "C" from "image_shim.h" {
     fn kimg_load_gif_mem(
         data: *u8,
         len: i32,
+        most_frames: i32,
         w: *mut i32,
         h: *mut i32,
         frames: *mut i32,
@@ -35,22 +36,11 @@ extern "C" from "image_shim.h" {
     ) -> *mut u8?
     fn kimg_encode_bmp_mem(w: i32, h: i32, comp: i32, data: *u8, out_len: *mut usize) -> *mut u8?
     fn kimg_encode_tga_mem(w: i32, h: i32, comp: i32, data: *u8, out_len: *mut usize) -> *mut u8?
-    fn kimg_resize(
-        in_pixels: *u8,
-        in_w: i32,
-        in_h: i32,
-        out_pixels: *mut u8,
-        out_w: i32,
-        out_h: i32,
-        channels: i32,
-        filter: i32,
-        srgb: i32,
-    ) -> i32
 }
 
 /// Resampling filter used when resizing an `Image`.
 pub enum Filter {
-    /// Automatic filter selection (Mitchell for upsampling, Catmull-Rom for downsampling).
+    /// Catmull-Rom for the sides that get larger, and Mitchell for those that get smaller.
     Auto
     /// Simple box averaging (fast for integer downscales).
     Box
@@ -62,17 +52,6 @@ pub enum Filter {
     CatmullRom
     /// Balanced Mitchell-Netravali cubic filter.
     Mitchell
-
-    fn to_code(&self) -> i32 {
-        return when self {
-            Auto { 0i32 }
-            Box { 1i32 }
-            Triangle { 2i32 }
-            CubicBSpline { 3i32 }
-            CatmullRom { 4i32 }
-            Mitchell { 5i32 }
-        }
-    }
 }
 
 /// Basic dimensions and source channel count returned by `image.probe` without decoding pixels.
@@ -412,22 +391,16 @@ pub struct Image {
             fail f"target resize dimensions must be positive (got {new_width}x{new_height})"
         }
         if pixels_of(new_width, new_height).is_none() { fail too_large(new_width, new_height) }
-        let mut out = Image.new(new_width, new_height)
-        let ok = kimg_resize(
+        let data = resize_pixels(
             &self.data,
-            self.width as i32,
-            self.height as i32,
-            &mut out.data,
-            new_width as i32,
-            new_height as i32,
-            4i32,
-            filter.to_code(),
-            srgb ? 1i32 : 0i32,
+            self.width,
+            self.height,
+            new_width,
+            new_height,
+            &filter,
+            srgb,
         )
-        if ok == 0i32 {
-            fail str("image resize failed")
-        }
-        return out
+        return Image(width: new_width, height: new_height, data: data)
     }
 
     /// Scales the image proportionally so it fits inside `max_width x max_height`.
@@ -586,8 +559,9 @@ pub fn from_rgb(width: int, height: int, pixels: &[u8]) -> Image fails str {
     return try Image.from_rgb(width, height, pixels)
 }
 
-/// The largest image that `open`, `decode` and `decode_gif` take: 100 million pixels, which need 400 MB. A small file can
-/// claim to be as large as it likes, so files from outside need a limit. `decode_up_to` takes another one.
+/// The largest image that `open`, `decode` and `decode_gif` take: 100 million pixels, which need 400 MB, and while they are
+/// read up to three times as much, or five times for a PNG with 16 bits. A small file can claim to be as large as it
+/// likes, so files from outside need a limit. `decode_up_to` takes another one.
 pub const MOST_PIXELS: int = 100000000
 
 /// The C code counts with 32 bits.
@@ -721,6 +695,7 @@ pub fn decode_gif(data: &[u8]) -> [GifFrame] fails str {
     let ptr = kimg_load_gif_mem(
         data,
         data.len() as i32,
+        frames_there.max(1) as i32,
         &mut w,
         &mut h,
         &mut frame_count,
